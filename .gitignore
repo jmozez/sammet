@@ -1,0 +1,15 @@
+# Rust build output
+/target
+**/*.rs.bk
+
+# Editor and OS files
+.DS_Store
+*.swp
+
+# Local assistant configuration (not part of the repository)
+CLAUDE.md
+AGENTS.md
+GEMINI.md
+.claude/
+.devin/
+.opencode/
