@@ -48,11 +48,11 @@ Stage 1 defines the core language: bindings, functions, control flow, scalars, v
 
 | Property | Rule |
 |---|---|
-| File extension | `.smt` (proposed in the design plan and adopted here). |
+| File extension | `.sam`. Chosen because GitHub Linguist treats `.smt` as SMT-LIB and `.st` as Smalltalk, while `.sam` is unassigned. |
 | Encoding | UTF-8. Invalid UTF-8 is a `LexError` (`E0101`). A leading UTF-8 byte order mark is permitted and ignored. |
 | Line endings | LF (`\n`) or CRLF (`\r\n`). A CRLF pair counts as one newline. A lone CR is a `LexError` (`E0102`). |
 | Shebang | If line 1 begins with `#!`, the whole line is ignored, so `#!/usr/bin/env sammet` lets a script run directly on Linux and macOS. Because `#` starts a comment, this needs no special handling beyond line 1. |
-| Running | `sammet program.smt` runs a file; `sammet check program.smt` lexes, parses and checks it without running it. |
+| Running | `sammet program.sam` runs a file; `sammet check program.sam` lexes, parses and checks it without running it. |
 | Program structure | A file is a sequence of statements run from top to bottom. There is no required `main` function. Top-level `fn` declarations are visible throughout the file (section 4.4). |
 
 Example of a complete file:
@@ -676,7 +676,7 @@ Codes are stable once published: a code is never reused for a different meaning.
 
 ```text
 error[E0302] CheckError: cannot assign to immutable binding `total`
-  --> examples/sum.smt:4:5
+  --> examples/sum.sam:4:5
    |
  4 |     total = total + x
    |     ^^^^^ `total` was not declared with `mut`
@@ -698,7 +698,7 @@ More examples:
 
 ```text
 error[E0301] CheckError: unknown name `meen`
-  --> analysis.smt:7:9
+  --> analysis.sam:7:9
    |
  7 | let m = meen(heights)
    |         ^^^^ not found in this scope
@@ -708,18 +708,18 @@ help: a built-in function with a similar name exists: `mean`
 
 ```text
 error[E0401] RuntimeError: index 5 is out of bounds for a vector of length 5
-  --> sim.smt:12:20
+  --> sim.sam:12:20
    |
 12 |         let last = path[i]
    |                    ^^^^^^^ valid indices are 0 to 4
    |
-note: called from `simulate` at sim.smt:20:15
+note: called from `simulate` at sim.sam:20:15
 help: indexing starts at 0; the last element is `path[length(path) - 1]`
 ```
 
 ```text
 error[E0202] ParseError: unclosed `(`
-  --> fit.smt:3:9
+  --> fit.sam:3:9
    |
  3 | let y = (1 + 2
    |         - `(` opened here
@@ -733,7 +733,7 @@ error[E0202] ParseError: unclosed `(`
 
 ### 7.3 Planned JSON format (`--json`)
 
-For editors and AI tools, `sammet check --json` and `sammet --json program.smt` (later stage, together with the MCP server) will write a JSON document to standard output instead of the human-readable format. Planned shape:
+For editors and AI tools, `sammet check --json` and `sammet --json program.sam` (later stage, together with the MCP server) will write a JSON document to standard output instead of the human-readable format. Planned shape:
 
 ```json
 {
@@ -745,7 +745,7 @@ For editors and AI tools, `sammet check --json` and `sammet --json program.smt` 
       "category": "CheckError",
       "code": "E0301",
       "message": "unknown name `meen`",
-      "file": "analysis.smt",
+      "file": "analysis.sam",
       "span": {
         "start": {"line": 7, "column": 9},
         "end": {"line": 7, "column": 13}
@@ -945,7 +945,7 @@ heights |> max(na_rm = true) |> print()        # -> 15.4
 
 ## Appendix C: open questions
 
-1. **File extension.** `.smt` is adopted here as proposed. It is also used by SMT-LIB solver files; if this causes confusion in editors, an alternative (for example `.sam`) could be chosen before the first release.
+1. **File extension.** Settled: the extension is `.sam` (section 2). The earlier proposal, `.smt`, was dropped because GitHub Linguist treats `.smt` as SMT-LIB (and `.st` as Smalltalk), while `.sam` is unassigned.
 2. **Integer division.** Whether to add a function (for example `div(a, b)`) or an operator for integer division.
 3. **Conversions.** Names for explicit conversions between `Int`, `Float` and `String` (for example `to_float`, `to_int`, `to_string`), which are needed early.
 4. **Element-wise logical operations** on `Vec<Bool>` (for example `all`, `any`, and element-wise and/or).

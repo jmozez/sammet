@@ -29,11 +29,11 @@ sammet is built with a stable Rust toolchain (install it from [rustup.rs](https:
 cargo build
 
 # run a program (both forms do the same thing)
-cargo run -- run examples/stats.smt
-cargo run -- examples/stats.smt
+cargo run -- run examples/stats.sam
+cargo run -- examples/stats.sam
 
 # check a program for errors without running it
-cargo run -- check examples/stats.smt
+cargo run -- check examples/stats.sam
 
 # start the interactive REPL (type :help for commands, :quit to leave)
 cargo run
@@ -42,7 +42,7 @@ cargo run
 cargo test --workspace
 ```
 
-Once built, the binary can be called directly, for example `target/debug/sammet run examples/stats.smt`, `target/debug/sammet examples/stats.smt`, `target/debug/sammet check examples/stats.smt`, or `target/debug/sammet` for the REPL (`target\debug\sammet.exe` on Windows). Use `cargo build --release` for an optimised build in `target/release/`.
+Once built, the binary can be called directly, for example `target/debug/sammet run examples/stats.sam`, `target/debug/sammet examples/stats.sam`, `target/debug/sammet check examples/stats.sam`, or `target/debug/sammet` for the REPL (`target\debug\sammet.exe` on Windows). Use `cargo build --release` for an optimised build in `target/release/`.
 
 Exit status is `0` on success, `1` for a runtime error, `2` for a lex, parse or check error, and `64` for a command-line usage error.
 
@@ -66,11 +66,11 @@ observed |> zscore() |> round(2) |> print()           # -> [-0.41, 0.34, -1.13, 
 
 More complete programs are in [examples/](examples/):
 
-- [hello.smt](examples/hello.smt): bindings, strings, arithmetic and `print`
-- [stats.smt](examples/stats.smt): descriptive statistics, element-wise arithmetic, missing values, the pipe operator and z-score normalisation
-- [fibonacci.smt](examples/fibonacci.smt): functions, recursion, `for` and `while` loops, `if`/`else` and building vectors with `push`
-- [physics.smt](examples/physics.smt): a falling object with air drag, integrated step by step with the Euler method and summarised
-- [random_walk.smt](examples/random_walk.smt): the worked example from the language specification
+- [hello.sam](examples/hello.sam): bindings, strings, arithmetic and `print`
+- [stats.sam](examples/stats.sam): descriptive statistics, element-wise arithmetic, missing values, the pipe operator and z-score normalisation
+- [fibonacci.sam](examples/fibonacci.sam): functions, recursion, `for` and `while` loops, `if`/`else` and building vectors with `push`
+- [physics.sam](examples/physics.sam): a falling object with air drag, integrated step by step with the Euler method and summarised
+- [random_walk.sam](examples/random_walk.sam): the worked example from the language specification
 
 See the [language specification](docs/language-spec.md) for the full Stage 1 language and the [design plan](docs/design-plan.md) for where sammet is heading.
 
@@ -97,7 +97,7 @@ let g = 9.81 [m/s^2]
 
 ## Planned features
 
-- **Standalone CLI and REPL.** A single `sammet` command runs programs (`sammet program.smt`), starts an interactive REPL, checks programs without running them (`sammet check`) and formats code (`sammet fmt`). Running, checking and the REPL work today; `sammet fmt` is planned.
+- **Standalone CLI and REPL.** A single `sammet` command runs programs (`sammet program.sam`), starts an interactive REPL, checks programs without running them (`sammet check`) and formats code (`sammet fmt`). Running, checking and the REPL work today; `sammet fmt` is planned.
 - **Typed IR.** Names, types, shapes and units are checked before code runs. Programs compile to a typed intermediate representation, which can also be written as a typed plan (JSON) for tools and reproducibility records.
 - **Bytecode VM plus Cranelift JIT.** A bytecode virtual machine gives fast startup and a responsive REPL; typed numeric functions and loops are compiled to native code with [Cranelift](https://cranelift.dev/), built into the binary.
 - **Symbolic maths via Alkahest.** Simplification, differentiation, integration, equation solving and more through [Alkahest](https://github.com/alkahest-cas/alkahest), with important results checked by substituting them back.

@@ -279,10 +279,10 @@ fn token_positions_are_one_based_and_count_characters() {
 #[test]
 fn invalid_utf8_is_e0101() {
     let mut map = SourceMap::new();
-    let d = load_source(&mut map, "bad.smt", b"let x = 1\nlet y = \xff\n").unwrap_err();
+    let d = load_source(&mut map, "bad.sam", b"let x = 1\nlet y = \xff\n").unwrap_err();
     assert_eq!(d.code, "E0101");
     assert_eq!((d.span.line, d.span.col), (2, 9));
-    let id = load_source(&mut map, "bom.smt", b"\xEF\xBB\xBFx").unwrap();
+    let id = load_source(&mut map, "bom.sam", b"\xEF\xBB\xBFx").unwrap();
     assert_eq!(map.get(id).unwrap().text(), "x");
 }
 
@@ -573,7 +573,7 @@ fn spans_of_expressions_cover_their_source() {
 fn renders_the_section_7_2_format() {
     let mut map = SourceMap::new();
     let id = map.add(
-        "examples/sum.smt",
+        "examples/sum.sam",
         "let xs = [1, 2]\nlet total = 0\nfor x in xs {\n    total = total + x\n}\n",
     );
     let span = Span {
@@ -590,7 +590,7 @@ fn renders_the_section_7_2_format() {
         .with_help("declare it as mutable: `let mut total = 0` (line 2)");
     let expected = "\
 error[E0302] CheckError: cannot assign to immutable binding `total`
-  --> examples/sum.smt:4:5
+  --> examples/sum.sam:4:5
    |
  4 |     total = total + x
    |     ^^^^^ `total` was not declared with `mut`
@@ -604,7 +604,7 @@ help: declare it as mutable: `let mut total = 0` (line 2)
 fn renders_secondary_marks_traces_and_wide_gutters() {
     let mut map = SourceMap::new();
     let text: String = (1..=12).map(|i| format!("line{i}\n")).collect();
-    let id = map.add("sim.smt", text);
+    let id = map.add("sim.sam", text);
     let at = |line, col, end_col| Span {
         file: id,
         start: 0,
@@ -629,7 +629,7 @@ fn renders_secondary_marks_traces_and_wide_gutters() {
         "{r}"
     );
     assert!(
-        r.contains("note: called from `simulate` at sim.smt:10:3\n"),
+        r.contains("note: called from `simulate` at sim.sam:10:3\n"),
         "{r}"
     );
     assert!(r.ends_with("help: indexing starts at 0\n"), "{r}");
@@ -638,7 +638,7 @@ fn renders_secondary_marks_traces_and_wide_gutters() {
 #[test]
 fn renders_tabs_and_unicode_in_the_caret_line() {
     let mut map = SourceMap::new();
-    let id = map.add("t.smt", "\tlet ü = 1\n");
+    let id = map.add("t.sam", "\tlet ü = 1\n");
     let span = Span {
         file: id,
         start: 0,
@@ -657,11 +657,11 @@ fn renders_tabs_and_unicode_in_the_caret_line() {
 fn lex_and_parse_errors_render_with_locations() {
     let mut map = SourceMap::new();
     let src = "let y = (1 + 2\nprint(y)\n";
-    let id = map.add("fit.smt", src);
+    let id = map.add("fit.sam", src);
     let d = parse_source(id, src).unwrap_err();
     let r = d.render(&map);
     assert!(
-        r.starts_with("error[E0202] ParseError: unclosed `(`\n  --> fit.smt:1:9\n"),
+        r.starts_with("error[E0202] ParseError: unclosed `(`\n  --> fit.sam:1:9\n"),
         "{r}"
     );
     assert!(
