@@ -2,9 +2,9 @@
 //!
 //! ```text
 //! sammet                    start the interactive REPL
-//! sammet <file.smt>         run a program
-//! sammet run <file.smt>     run a program
-//! sammet check <file.smt>   lex, parse and check without running
+//! sammet <file.sam>         run a program
+//! sammet run <file.sam>     run a program
+//! sammet check <file.sam>   lex, parse and check without running
 //! sammet --version | -V     print the version
 //! sammet --help | -h        print usage
 //! ```
@@ -35,9 +35,9 @@ sammet {VERSION}: a language for statistics, mathematics and engineering
 
 Usage:
   sammet                     start the interactive REPL
-  sammet <file.smt>          run a program
-  sammet run <file.smt>      run a program
-  sammet check <file.smt>    check a program without running it
+  sammet <file.sam>          run a program
+  sammet run <file.sam>      run a program
+  sammet check <file.sam>    check a program without running it
   sammet --version, -V       print the version
   sammet --help, -h          print this help
 
@@ -77,13 +77,13 @@ fn dispatch(args: &[String]) -> ExitCode {
         }
         Some("run") => match &args[1..] {
             [file] => run_file(file, false),
-            [] => usage_error("`sammet run` needs a file, for example `sammet run program.smt`"),
+            [] => usage_error("`sammet run` needs a file, for example `sammet run program.sam`"),
             _ => usage_error("`sammet run` takes exactly one file"),
         },
         Some("check") => match &args[1..] {
             [file] => run_file(file, true),
             [] => {
-                usage_error("`sammet check` needs a file, for example `sammet check program.smt`")
+                usage_error("`sammet check` needs a file, for example `sammet check program.sam`")
             }
             _ => usage_error("`sammet check` takes exactly one file"),
         },

@@ -33,7 +33,7 @@ From the naming and design discussion on 20 Dec 2026:
 
 ## Summary
 
-- **sammet is a language.** Users write sammet source files (`.smt` is proposed) and run them with `sammet program.smt`, or type into the `sammet` REPL. The syntax borrows R's formulas, pipe and tidy data verbs, and Rust's `let`, `fn`, type annotations and blocks, with as few rules as possible so it stays easy.
+- **sammet is a language.** Users write sammet source files (`.sam`) and run them with `sammet program.sam`, or type into the `sammet` REPL. The syntax borrows R's formulas, pipe and tidy data verbs, and Rust's `let`, `fn`, type annotations and blocks, with as few rules as possible so it stays easy.
 - **Built for humans and AI.** The language is small and regular, types and units are checked before code runs, and errors are structured. The same program can be represented as a typed plan (JSON), which AI tools can produce and check. A built-in MCP server (`sammet mcp`) lets Claude, ChatGPT, Gemini and others run sammet programs, check them and read results.
 - **Speed, honestly.** A language cannot realistically run faster than Rust, which already compiles to native machine code. sammet's engine is written in Rust, and hot numeric code is compiled to native code by a built-in compiler, so heavy computation can reach **Rust-level speed**. That makes it much faster than R and Python on heavy statistics, maths and engineering work, while being far easier to write than Rust. This plan does not claim sammet beats Rust.
 - **Symbolic maths** through Alkahest: simplification, differentiation, integration, equation solving, Gröbner bases, units, ODE and PDE solvers, and native and GPU code generation. Because Alkahest is in beta and can occasionally return a wrong answer without warning, sammet checks important symbolic results by substituting them back and keeping derivation logs.
@@ -209,20 +209,20 @@ fn simulate(steps: Int, seed: Int) -> Vec<f64> {
 let results = parallel_map(1..100, |run| simulate(1000, seed = run))
 ```
 
-The final grammar, keywords and file extension are settled when the language specification is written.
+The final grammar and keywords are settled in the language specification, and the file extension is settled as `.sam`.
 
 ## 5. The standalone command-line tool `sammet`
 
 | Command (illustrative) | What it does |
 |---|---|
-| `sammet program.smt` | Runs a sammet program. |
+| `sammet program.sam` | Runs a sammet program. |
 | `sammet` | Starts the interactive REPL, with history, completion and clear errors. |
-| `sammet check program.smt` | Parses and type- and unit-checks a program without running it; reports structured errors. Useful for people, editors and AI tools. |
-| `sammet fmt program.smt` | Formats code to the standard layout. |
-| `sammet plan program.smt` | Shows the typed plan (JSON) of a program. |
+| `sammet check program.sam` | Parses and type- and unit-checks a program without running it; reports structured errors. Useful for people, editors and AI tools. |
+| `sammet fmt program.sam` | Formats code to the standard layout. |
+| `sammet plan program.sam` | Shows the typed plan (JSON) of a program. |
 | `sammet run plan.json` | Runs a typed plan directly. |
 | `sammet mcp` | Starts the MCP server for AI assistants. |
-| `sammet bench program.smt` | Profiles and times a program. |
+| `sammet bench program.sam` | Profiles and times a program. |
 | `sammet --version` | Shows the sammet version and library versions. |
 
 - One self-contained executable per platform; no runtime to install.
@@ -267,7 +267,7 @@ Alkahest's own benchmarks, on 28 cases, report that it beat SymPy on all 27 case
 ### Pipeline
 
 ```text
-sammet source (.smt)  or  typed plan (JSON)  or  REPL input
+sammet source (.sam)  or  typed plan (JSON)  or  REPL input
         |
      Lexer and parser  ->  syntax tree
         |
@@ -497,4 +497,4 @@ See `sammet-architecture.png`.
 2. **Scope order:** for example statistics first, then maths and engineering, or core language and maths together.
 3. **HPC target:** single machine and Slurm arrays first, multi-node and GPUs later (suggested).
 4. **Licence for sammet itself** (for example MIT or Apache-2.0), which also affects how the LGPL symbolic maths dependencies can be bundled.
-5. **File extension** (`.smt` proposed) and final grammar details, to settle in the language specification.
+5. **Final grammar details**, to settle in the language specification. The file extension is settled as `.sam`, because GitHub Linguist treats `.smt` as SMT-LIB and `.st` as Smalltalk, while `.sam` is unassigned.

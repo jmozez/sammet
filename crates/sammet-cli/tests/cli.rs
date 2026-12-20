@@ -18,7 +18,7 @@ fn example(name: &str) -> PathBuf {
 fn temp_program(tag: &str, src: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("sammet-cli-test-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join(format!("{tag}.smt"));
+    let path = dir.join(format!("{tag}.sam"));
     std::fs::write(&path, src).unwrap();
     path
 }
@@ -62,7 +62,7 @@ fn help_flags() {
         assert!(o.status.success());
         let out = text(&o.stdout);
         assert!(out.contains("Usage:"));
-        assert!(out.contains("sammet check <file.smt>"));
+        assert!(out.contains("sammet check <file.sam>"));
     }
 }
 
@@ -79,7 +79,7 @@ na
 [true, false, true, true]
 15.4
 ";
-    let path = example("random_walk.smt");
+    let path = example("random_walk.sam");
     let o = sammet().arg(&path).output().unwrap();
     assert!(o.status.success(), "{}", text(&o.stderr));
     assert_eq!(text(&o.stdout), expected);
@@ -135,7 +135,7 @@ fn parse_and_lex_errors_exit_2() {
 
     let dir = std::env::temp_dir().join(format!("sammet-cli-test-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let bin = dir.join("utf8.smt");
+    let bin = dir.join("utf8.sam");
     std::fs::write(&bin, b"let x = \xff\n").unwrap();
     let o = sammet().arg("check").arg(&bin).output().unwrap();
     assert_eq!(o.status.code(), Some(2));
@@ -164,8 +164,8 @@ fn usage_errors_exit_64() {
         vec!["--bogus"],
         vec!["run"],
         vec!["check"],
-        vec!["run", "a.smt", "b.smt"],
-        vec!["definitely-missing-file.smt"],
+        vec!["run", "a.sam", "b.sam"],
+        vec!["definitely-missing-file.sam"],
     ] {
         let o = sammet().args(&args).output().unwrap();
         assert_eq!(o.status.code(), Some(64), "{args:?}");
@@ -226,11 +226,11 @@ fn repl_handles_end_of_input() {
     assert!(o.status.success());
 }
 
-/// Key output lines expected from each example program. Every `.smt` file in
+/// Key output lines expected from each example program. Every `.sam` file in
 /// `examples/` must appear here, so a new example cannot be added untested.
 const EXAMPLE_OUTPUT: &[(&str, &[&str])] = &[
     (
-        "hello.smt",
+        "hello.sam",
         &[
             "Hello, sammet!",
             "year: 2026 count: 4",
@@ -242,7 +242,7 @@ const EXAMPLE_OUTPUT: &[(&str, &[&str])] = &[
         ],
     ),
     (
-        "stats.smt",
+        "stats.sam",
         &[
             "mean (missing kept): na",
             "mean: 13.611",
@@ -260,7 +260,7 @@ const EXAMPLE_OUTPUT: &[(&str, &[&str])] = &[
         ],
     ),
     (
-        "fibonacci.smt",
+        "fibonacci.sam",
         &[
             "fib_recursive(20): 6765",
             "fib_iterative(50): 12586269025",
@@ -272,7 +272,7 @@ const EXAMPLE_OUTPUT: &[(&str, &[&str])] = &[
         ],
     ),
     (
-        "physics.smt",
+        "physics.sam",
         &[
             "time steps: 3000",
             "terminal velocity (analytic): 42.784 m/s",
@@ -282,7 +282,7 @@ const EXAMPLE_OUTPUT: &[(&str, &[&str])] = &[
             "sample times: [0.0, 5.0, 10.0, 15.0, 20.0, 25.0, 30.0]",
         ],
     ),
-    ("random_walk.smt", &["steps: 1000", "mean position: 20.86"]),
+    ("random_walk.sam", &["steps: 1000", "mean position: 20.86"]),
 ];
 
 fn example_files() -> Vec<PathBuf> {
@@ -290,7 +290,7 @@ fn example_files() -> Vec<PathBuf> {
     let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
         .unwrap()
         .map(|entry| entry.unwrap().path())
-        .filter(|path| path.extension().is_some_and(|ext| ext == "smt"))
+        .filter(|path| path.extension().is_some_and(|ext| ext == "sam"))
         .collect();
     files.sort();
     files

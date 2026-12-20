@@ -303,7 +303,7 @@ fn checker_remembers_globals_between_programs() {
 
 #[test]
 fn worked_example_checks_cleanly() {
-    ok(include_str!("../../../examples/random_walk.smt"));
+    ok(include_str!("../../../examples/random_walk.sam"));
 }
 
 // ----- helpers -------------------------------------------------------------------------

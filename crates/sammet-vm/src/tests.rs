@@ -621,7 +621,7 @@ fn spec_examples_from_sections_2_and_4() {
 
 #[test]
 fn worked_example_from_appendix_b() {
-    let src = include_str!("../../../examples/random_walk.smt");
+    let src = include_str!("../../../examples/random_walk.sam");
     let expected = "\
 steps: 1000
 mean position: 20.86
@@ -643,14 +643,14 @@ fn runtime_errors_in_nested_calls_carry_a_trace() {
     let names: Vec<&str> = d.trace().iter().map(|t| t.function.as_str()).collect();
     assert_eq!(names, vec!["inner", "outer"]);
     let mut map = SourceMap::new();
-    map.add("sim.smt", src);
+    map.add("sim.sam", src);
     let text = d.render(&map);
     assert!(text.starts_with(
-        "error[E0401] RuntimeError: index 3 is out of bounds for a vector of length 1\n  --> sim.smt:1:15\n"
+        "error[E0401] RuntimeError: index 3 is out of bounds for a vector of length 1\n  --> sim.sam:1:15\n"
     ), "{text}");
     assert!(
         text.contains(
-            "note: called from `inner` at sim.smt:2:15\nnote: called from `outer` at sim.smt:4:1\n"
+            "note: called from `inner` at sim.sam:2:15\nnote: called from `outer` at sim.sam:4:1\n"
         ),
         "{text}"
     );
