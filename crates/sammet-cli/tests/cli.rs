@@ -8,10 +8,12 @@ fn sammet() -> Command {
     Command::new(env!("CARGO_BIN_EXE_sammet"))
 }
 
+fn repo_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
 fn example(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../examples")
-        .join(name)
+    repo_root().join("examples").join(name)
 }
 
 /// Writes `src` to a fresh temporary file and returns its path.
@@ -283,6 +285,35 @@ const EXAMPLE_OUTPUT: &[(&str, &[&str])] = &[
         ],
     ),
     ("random_walk.sam", &["steps: 1000", "mean position: 20.86"]),
+    (
+        "trees_analysis.sam",
+        &[
+            "rows: 18 cols: 5",
+            "columns: [\"tree_id\", \"species\", \"site\", \"diameter\", \"height\"]",
+            "observed rows: 16",
+            "# DataFrame: 3 x 5",
+            "pine     5        17.28          0.334        52.4",
+            "spruce   6        15.77          0.338        46.8",
+            "beech    5        13.26          0.344        39.0",
+            "enriched cols: [\"tree_id\", \"species\", \"site\", \"diameter\", \"height\", \"elevation_m\", \"rainfall_mm\"]",
+            "height quartiles: [12.7, 14.95, 18.08]",
+            "cov(diameter, height): 0.24",
+            "cor(diameter, height): 0.8434",
+            "r_squared: 0.9777",
+        ],
+    ),
+    (
+        "regression.sam",
+        &[
+            "simulated rows: 100 cols: 3",
+            "sample indices: [42, 19, 21, 15, 8]",
+            "r_squared: 0.9744",
+            "adj_r_squared: 0.9738",
+            "sigma: 0.7659",
+            "residual sd: 0.7581",
+            "residual quartiles: [-0.5651, 0.0692, 0.3968]",
+        ],
+    ),
 ];
 
 fn example_files() -> Vec<PathBuf> {
@@ -316,9 +347,16 @@ fn every_example_is_listed_with_expected_output() {
 
 #[test]
 fn every_example_passes_check() {
+    let root = repo_root();
     for path in example_files() {
-        let o = sammet().arg("check").arg(&path).output().unwrap();
         let name = file_name(&path);
+        let rel = PathBuf::from("examples").join(&name);
+        let o = sammet()
+            .current_dir(&root)
+            .arg("check")
+            .arg(&rel)
+            .output()
+            .unwrap();
         assert_eq!(o.status.code(), Some(0), "{name}: {}", text(&o.stderr));
         assert!(text(&o.stdout).starts_with("OK: "), "{name}");
         assert!(text(&o.stderr).is_empty(), "{name}: {}", text(&o.stderr));
@@ -327,15 +365,22 @@ fn every_example_passes_check() {
 
 #[test]
 fn every_example_runs_with_expected_output() {
+    let root = repo_root();
     for path in example_files() {
         let name = file_name(&path);
+        let rel = PathBuf::from("examples").join(&name);
         let expected = EXAMPLE_OUTPUT
             .iter()
             .find(|(n, _)| *n == name)
             .map(|(_, lines)| *lines)
             .unwrap_or(&[]);
         for args in [vec!["run"], vec![]] {
-            let o = sammet().args(&args).arg(&path).output().unwrap();
+            let o = sammet()
+                .current_dir(&root)
+                .args(&args)
+                .arg(&rel)
+                .output()
+                .unwrap();
             assert_eq!(o.status.code(), Some(0), "{name}: {}", text(&o.stderr));
             assert!(text(&o.stderr).is_empty(), "{name}: {}", text(&o.stderr));
             let out = text(&o.stdout);

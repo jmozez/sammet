@@ -113,7 +113,168 @@ pub fn call(
                 ))),
             }
         }
+        "read_csv" => {
+            let path = str_arg(next(), "read_csv", "path")?;
+            let df = crate::dataframe::DataFrame::read_csv(&path)?;
+            Ok(Value::DataFrame(std::rc::Rc::new(df)))
+        }
+        "write_csv" => {
+            let df = df_arg(next(), "write_csv", "df")?;
+            let path = str_arg(next(), "write_csv", "path")?;
+            df.write_csv(&path)?;
+            Ok(Value::Unit)
+        }
+        "nrow" => {
+            let v = arg(next(), "df")?;
+            match v {
+                Value::DataFrame(df) => Ok(Value::Int(df.nrows as i64)),
+                Value::GroupedDataFrame(gdf) => Ok(Value::Int(gdf.df.nrows as i64)),
+                Value::Na => Err(na_err("nrow", "`df` is `na`")),
+                other => Err(type_err(format!(
+                    "`nrow` needs a data frame, found `{}`",
+                    other.ty()
+                ))),
+            }
+        }
+        "ncol" => {
+            let v = arg(next(), "df")?;
+            match v {
+                Value::DataFrame(df) => Ok(Value::Int(df.ncols() as i64)),
+                Value::GroupedDataFrame(gdf) => Ok(Value::Int(gdf.df.ncols() as i64)),
+                Value::Na => Err(na_err("ncol", "`df` is `na`")),
+                other => Err(type_err(format!(
+                    "`ncol` needs a data frame, found `{}`",
+                    other.ty()
+                ))),
+            }
+        }
+        "names" => {
+            let v = arg(next(), "df")?;
+            match v {
+                Value::DataFrame(df) => Ok(Value::vector(
+                    Ty::Str,
+                    df.names().into_iter().map(|s| Value::str(&s)).collect(),
+                )),
+                Value::GroupedDataFrame(gdf) => Ok(Value::vector(
+                    Ty::Str,
+                    gdf.df.names().into_iter().map(|s| Value::str(&s)).collect(),
+                )),
+                Value::Record(rec) => Ok(Value::vector(
+                    Ty::Str,
+                    rec.field_names().into_iter().map(Value::str).collect(),
+                )),
+                Value::Na => Err(na_err("names", "`df` is `na`")),
+                other => Err(type_err(format!(
+                    "`names` needs a data frame or record, found `{}`",
+                    other.ty()
+                ))),
+            }
+        }
+        "head" | "tail" => {
+            let df = df_arg(next(), name, "df")?;
+            let n = match next() {
+                None => 6usize,
+                Some(Value::Int(k)) if k >= 0 => k as usize,
+                Some(Value::Int(k)) => {
+                    return Err(RtErr::new(
+                        "E0407",
+                        format!("`n` of `{name}` must be non-negative, found {k}"),
+                    )
+                    .label("negative row count"));
+                }
+                Some(Value::Na) => return Err(na_err(name, "`n` is `na`")),
+                Some(other) => {
+                    return Err(type_err(format!(
+                        "`n` of `{name}` must be `Int`, found `{}`",
+                        other.ty()
+                    )));
+                }
+            };
+            let out = if name == "head" {
+                df.head(n)
+            } else {
+                df.tail(n)
+            };
+            Ok(Value::DataFrame(std::rc::Rc::new(out)))
+        }
+        "inner_join" | "left_join" => {
+            let left = df_arg(next(), name, "left")?;
+            let right = df_arg(next(), name, "right")?;
+            let by = str_arg(next(), name, "by")?;
+            let joined = if name == "inner_join" {
+                left.inner_join(&right, &by)?
+            } else {
+                left.left_join(&right, &by)?
+            };
+            Ok(Value::DataFrame(std::rc::Rc::new(joined)))
+        }
+        "quantile" => {
+            let x = arg(next(), "x")?;
+            let probs = arg(next(), "probs")?;
+            let na_rm = flag(next(), name)?;
+            crate::stats::quantile(&x, &probs, na_rm)
+        }
+        "cov" => {
+            let x = arg(next(), "x")?;
+            let y = arg(next(), "y")?;
+            let na_rm = flag(next(), name)?;
+            crate::stats::cov(&x, &y, na_rm)
+        }
+        "cor" => {
+            let x = arg(next(), "x")?;
+            let y = arg(next(), "y")?;
+            let na_rm = flag(next(), name)?;
+            crate::stats::cor(&x, &y, na_rm)
+        }
+        "runif" => {
+            let n = arg(next(), "n")?;
+            let min = next();
+            let max = next();
+            let seed = next();
+            crate::rng::runif(&n, min, max, seed)
+        }
+        "rnorm" => {
+            let n = arg(next(), "n")?;
+            let mean = next();
+            let sd = next();
+            let seed = next();
+            crate::rng::rnorm(&n, mean, sd, seed)
+        }
+        "sample" => {
+            let x = arg(next(), "x")?;
+            let n = arg(next(), "n")?;
+            let replace = next();
+            let seed = next();
+            crate::rng::sample(&x, &n, replace, seed)
+        }
         other => Err(type_err(format!("unknown built-in function `{other}`"))),
+    }
+}
+
+fn str_arg(v: Option<Value>, function: &str, param: &str) -> Result<String, RtErr> {
+    match arg(v, param)? {
+        Value::Str(s) => Ok(s.to_string()),
+        Value::Na => Err(na_err(function, &format!("`{param}` is `na`"))),
+        other => Err(type_err(format!(
+            "`{param}` of `{function}` must be `String`, found `{}`",
+            other.ty()
+        ))),
+    }
+}
+
+fn df_arg(
+    v: Option<Value>,
+    function: &str,
+    param: &str,
+) -> Result<std::rc::Rc<crate::dataframe::DataFrame>, RtErr> {
+    match arg(v, param)? {
+        Value::DataFrame(df) => Ok(df),
+        Value::GroupedDataFrame(gdf) => Ok(std::rc::Rc::new(gdf.df.clone())),
+        Value::Na => Err(na_err(function, &format!("`{param}` is `na`"))),
+        other => Err(type_err(format!(
+            "`{param}` of `{function}` must be a `DataFrame`, found `{}`",
+            other.ty()
+        ))),
     }
 }
 

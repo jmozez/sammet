@@ -17,6 +17,9 @@ pub enum Ty {
     Unit,
     Fn,
     Vec(Box<Ty>),
+    DataFrame,
+    GroupedDataFrame,
+    Record,
     Unknown,
 }
 
@@ -31,6 +34,9 @@ impl fmt::Display for Ty {
             Ty::Unit => f.write_str("Unit"),
             Ty::Fn => f.write_str("Fn"),
             Ty::Vec(t) => write!(f, "Vec<{t}>"),
+            Ty::DataFrame => f.write_str("DataFrame"),
+            Ty::GroupedDataFrame => f.write_str("GroupedDataFrame"),
+            Ty::Record => f.write_str("Record"),
             Ty::Unknown => f.write_str("?"),
         }
     }
@@ -196,6 +202,9 @@ pub fn resolve_type_expr(t: &TypeExpr, errors: &mut Vec<Diagnostic>) -> Ty {
             "Na" => Ty::Na,
             "Unit" => Ty::Unit,
             "Fn" => Ty::Fn,
+            "DataFrame" => Ty::DataFrame,
+            "GroupedDataFrame" => Ty::GroupedDataFrame,
+            "Record" => Ty::Record,
             "Vec" => {
                 errors.push(
                     Diagnostic::check("E0306", "type `Vec` needs an element type", name.span)
@@ -231,7 +240,7 @@ pub fn resolve_type_expr(t: &TypeExpr, errors: &mut Vec<Diagnostic>) -> Ty {
 fn unknown_type(name: &str, span: sammet_syntax::Span) -> Diagnostic {
     Diagnostic::check("E0301", format!("unknown type `{name}`"), span)
         .with_label("not a known type")
-        .with_help("Stage 1 types are Int, Float, Bool, String, Vec<T>, Na, Unit and Fn (with the aliases i64 and f64)")
+        .with_help("types are Int, Float, Bool, String, Vec<T>, DataFrame, GroupedDataFrame, Record, Na, Unit and Fn (with the aliases i64 and f64)")
 }
 
 /// Resolves a type annotation, ignoring any problems (they are reported by

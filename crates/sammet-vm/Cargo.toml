@@ -10,3 +10,4 @@ license.workspace = true
 [dependencies]
 sammet-syntax.workspace = true
 sammet-check.workspace = true
+csv = "1"

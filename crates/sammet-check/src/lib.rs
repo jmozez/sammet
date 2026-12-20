@@ -129,6 +129,13 @@ struct Ctx {
     /// (function, name) pairs already reported as `E0309`, so each capture is
     /// reported once.
     captures: std::collections::HashSet<(String, String)>,
+    /// Greater than zero while checking an expression inside a tidy verb
+    /// (`filter`, `mutate`, `summarise`, `lm` formula) where bare identifiers
+    /// may refer to data frame columns.
+    tidy_depth: usize,
+    /// Greater than zero while checking a summary expression inside
+    /// `summarise`/`summarize`, where `count()` is available.
+    summarise_depth: usize,
 }
 
 /// A place (`x`, `v[i]`, `m[i][j]`) that passed the mutability checks.
@@ -588,6 +595,19 @@ impl Ctx {
         }
     }
 
+    fn check_str_index_ty(&mut self, t: &Ty, span: Span, what: &str) {
+        if !matches!(t, Ty::Str | Ty::Na | Ty::Unknown) {
+            self.error(
+                Diagnostic::check(
+                    "E0306",
+                    format!("a {what} index must be `String`, found `{t}`"),
+                    span,
+                )
+                .with_label("expected `String`"),
+            );
+        }
+    }
+
     fn mutable_capture(&mut self, name: &str, span: Span, decl: Option<Span>) {
         let fname = self.fn_names.last().cloned().unwrap_or_default();
         if !self.captures.insert((fname.clone(), name.to_string())) {
@@ -657,12 +677,21 @@ impl Ctx {
 
     fn check_name(&mut self, name: &str, span: Span) -> Ty {
         let Some((_, info)) = self.lookup(name) else {
+            if self.tidy_depth > 0 {
+                return Ty::Unknown;
+            }
             self.unknown_name(name, span);
             return Ty::Unknown;
         };
         let info = info.clone();
         match info.kind {
             BindKind::Var { mutable } => {
+                if self.tidy_depth > 0 {
+                    // A data frame column may shadow an outer binding of a
+                    // different type, so tidy expressions defer the column's
+                    // type check to run time.
+                    return Ty::Unknown;
+                }
                 if mutable && info.fn_level < self.fn_level {
                     self.mutable_capture(name, span, info.span);
                 }
@@ -776,31 +805,60 @@ impl Ctx {
             ExprKind::Index { target, index } => {
                 let t = self.check_expr(target);
                 let it = self.check_expr(index);
-                self.check_index_ty(&it, index.span);
                 match t {
-                    Ty::Vec(inner) => *inner,
-                    Ty::Unknown | Ty::Na => Ty::Unknown,
+                    Ty::Vec(inner) => {
+                        self.check_index_ty(&it, index.span);
+                        *inner
+                    }
+                    Ty::DataFrame | Ty::GroupedDataFrame => {
+                        self.check_str_index_ty(&it, index.span, "data frame");
+                        Ty::vec_of(Ty::Unknown)
+                    }
+                    Ty::Record => {
+                        self.check_str_index_ty(&it, index.span, "record");
+                        Ty::Unknown
+                    }
+                    Ty::Unknown | Ty::Na => {
+                        if !matches!(it, Ty::Int | Ty::Str | Ty::Na | Ty::Unknown) {
+                            self.error(
+                                Diagnostic::check(
+                                    "E0306",
+                                    format!("an index must be `Int` or `String`, found `{it}`"),
+                                    index.span,
+                                )
+                                .with_label("expected `Int` or `String`"),
+                            );
+                        }
+                        Ty::Unknown
+                    }
                     other => {
+                        self.check_index_ty(&it, index.span);
                         self.error(
                             Diagnostic::check(
                                 "E0306",
                                 format!("cannot index a value of type `{other}`"),
                                 target.span,
                             )
-                            .with_label("not a vector"),
+                            .with_label("not a vector, data frame or record"),
                         );
                         Ty::Unknown
                     }
                 }
             }
             ExprKind::Member { target, name } => {
-                self.check_expr(target);
-                self.not_supported(
-                    format!("member access `.{}` is", name.name),
-                    name.span,
-                    "records, models and objects arrive in a later stage; `v.push(x)` is the only method in Stage 1",
-                );
-                Ty::Unknown
+                let t = self.check_expr(target);
+                match t {
+                    Ty::DataFrame | Ty::GroupedDataFrame => Ty::vec_of(Ty::Unknown),
+                    Ty::Record | Ty::Unknown | Ty::Na => Ty::Unknown,
+                    _ => {
+                        self.not_supported(
+                            format!("member access `.{}` is", name.name),
+                            name.span,
+                            "member access is supported on data frames and records; `v.push(x)` is the only vector method",
+                        );
+                        Ty::Unknown
+                    }
+                }
             }
             ExprKind::MethodCall {
                 target,
@@ -974,7 +1032,323 @@ impl Ctx {
         );
     }
 
+    fn check_tidy_expr(&mut self, e: &Expr, allow_count: bool) -> Ty {
+        self.tidy_depth += 1;
+        if allow_count {
+            self.summarise_depth += 1;
+        }
+        let t = self.check_expr(e);
+        if allow_count {
+            self.summarise_depth -= 1;
+        }
+        self.tidy_depth -= 1;
+        t
+    }
+
+    fn check_col_arg(&mut self, a: &Arg) {
+        match &a.value.kind {
+            ExprKind::Ident(_) | ExprKind::Str(_) => {}
+            _ => {
+                self.check_expr(&a.value);
+            }
+        }
+    }
+
+    fn check_data_frame_call(&mut self, args: &[Arg], span: Span) -> Ty {
+        for a in args {
+            if a.name.is_none() {
+                self.error(
+                    Diagnostic::check(
+                        "E0307",
+                        "arguments to `data_frame` must be named (`col = [...]`)",
+                        a.value.span,
+                    )
+                    .with_label("missing column name")
+                    .with_help("write `data_frame(x = [1, 2], y = [3, 4])`"),
+                );
+            }
+            self.check_expr(&a.value);
+        }
+        let _ = span;
+        Ty::DataFrame
+    }
+
+    fn check_filter_call(&mut self, args: &[Arg], span: Span) -> Ty {
+        if args.len() != 2 {
+            self.error(
+                Diagnostic::check(
+                    "E0305",
+                    format!("`filter` takes 2 arguments but {} were given", args.len()),
+                    span,
+                )
+                .with_label("wrong number of arguments")
+                .with_help("the signature is `filter(df, cond)`"),
+            );
+            for a in args {
+                self.check_tidy_expr(&a.value, false);
+            }
+            return Ty::DataFrame;
+        }
+        self.check_expr(&args[0].value);
+        let cond_ty = self.check_tidy_expr(&args[1].value, false);
+        if !matches!(cond_ty, Ty::Bool | Ty::Na | Ty::Unknown) {
+            self.error(
+                Diagnostic::check(
+                    "E0306",
+                    format!("the condition of `filter` must be `Bool`, found `{cond_ty}`"),
+                    args[1].value.span,
+                )
+                .with_label("expected `Bool`"),
+            );
+        }
+        Ty::DataFrame
+    }
+
+    fn check_mutate_or_summarise(&mut self, name: &str, args: &[Arg], span: Span) -> Ty {
+        let is_summarise = matches!(name, "summarise" | "summarize");
+        if args.is_empty() {
+            self.error(
+                Diagnostic::check(
+                    "E0305",
+                    format!("missing argument `df` in call to `{name}`"),
+                    span,
+                )
+                .with_label("wrong number of arguments")
+                .with_help(format!("the signature is `{name}(df, name = expr, ...)`")),
+            );
+            return Ty::DataFrame;
+        }
+        self.check_expr(&args[0].value);
+        for a in &args[1..] {
+            if a.name.is_none() {
+                self.error(
+                    Diagnostic::check(
+                        "E0307",
+                        format!("column arguments to `{name}` must be named (`col = expr`)"),
+                        a.value.span,
+                    )
+                    .with_label("missing column name")
+                    .with_help(format!("write `{name}(df, col = expr)`")),
+                );
+            }
+            self.check_tidy_expr(&a.value, is_summarise);
+        }
+        Ty::DataFrame
+    }
+
+    fn check_select_or_group_by(&mut self, name: &str, args: &[Arg], span: Span) -> Ty {
+        let ret = if name == "group_by" {
+            Ty::GroupedDataFrame
+        } else {
+            Ty::DataFrame
+        };
+        if args.is_empty() {
+            self.error(
+                Diagnostic::check(
+                    "E0305",
+                    format!("missing argument `df` in call to `{name}`"),
+                    span,
+                )
+                .with_label("wrong number of arguments")
+                .with_help(format!("the signature is `{name}(df, col1, ...)`")),
+            );
+            return ret;
+        }
+        self.check_expr(&args[0].value);
+        for a in &args[1..] {
+            if let Some(n) = &a.name {
+                self.error(
+                    Diagnostic::check(
+                        "E0307",
+                        format!(
+                            "`{name}` takes column names without `=`, found `{}`",
+                            n.name
+                        ),
+                        n.span,
+                    )
+                    .with_label("unexpected named argument"),
+                );
+            }
+            self.check_col_arg(a);
+        }
+        ret
+    }
+
+    fn check_arrange_call(&mut self, args: &[Arg], span: Span) -> Ty {
+        if args.len() < 2 {
+            self.error(
+                Diagnostic::check(
+                    "E0305",
+                    "`arrange` needs a data frame and a column name",
+                    span,
+                )
+                .with_label("missing argument")
+                .with_help("the signature is `arrange(df, col, desc = false)`"),
+            );
+            if let Some(first) = args.first() {
+                self.check_expr(&first.value);
+            }
+            return Ty::DataFrame;
+        }
+        self.check_expr(&args[0].value);
+        self.check_col_arg(&args[1]);
+        for a in &args[2..] {
+            if let Some(n) = &a.name {
+                if n.name != "desc" {
+                    self.error(
+                        Diagnostic::check(
+                            "E0307",
+                            format!("`arrange` has no parameter named `{}`", n.name),
+                            n.span,
+                        )
+                        .with_label("unknown parameter name")
+                        .with_help("the signature is `arrange(df, col, desc = false)`"),
+                    );
+                }
+            } else if args.len() > 3 {
+                self.error(
+                    Diagnostic::check(
+                        "E0305",
+                        format!(
+                            "`arrange` takes at most 3 arguments but {} were given",
+                            args.len()
+                        ),
+                        span,
+                    )
+                    .with_label("wrong number of arguments"),
+                );
+                break;
+            }
+            let t = self.check_expr(&a.value);
+            if !matches!(t, Ty::Bool | Ty::Na | Ty::Unknown) {
+                self.error(
+                    Diagnostic::check(
+                        "E0306",
+                        format!("`desc` of `arrange` must be `Bool`, found `{t}`"),
+                        a.value.span,
+                    )
+                    .with_label("expected `Bool`"),
+                );
+            }
+        }
+        Ty::DataFrame
+    }
+
+    fn check_lm_call(&mut self, args: &[Arg], span: Span) -> Ty {
+        let n_pos = args.iter().filter(|a| a.name.is_none()).count();
+        let named: Vec<&str> = args
+            .iter()
+            .filter_map(|a| a.name.as_ref().map(|n| n.name.as_str()))
+            .collect();
+        let pos_args: Vec<&Arg> = args.iter().filter(|a| a.name.is_none()).collect();
+        let named_args: Vec<&Arg> = args.iter().filter(|a| a.name.is_some()).collect();
+        let sig = "lm(formula, data)";
+        let binding = match bind_args(&["formula", "data"], 2, false, &[], n_pos, &named) {
+            Ok(b) => b,
+            Err(err) => {
+                self.arg_error("lm", err, args, span, sig.to_string());
+                for a in args {
+                    if let ExprKind::Formula { lhs, rhs } = &a.value.kind {
+                        if let Some(l) = lhs {
+                            self.check_tidy_expr(l, false);
+                        }
+                        self.check_tidy_expr(rhs, false);
+                    } else {
+                        self.check_expr(&a.value);
+                    }
+                }
+                return Ty::Record;
+            }
+        };
+        let formula_arg = binding.slots[0].map(|src| match src {
+            ArgSource::Positional(k) => pos_args[k],
+            ArgSource::Named(k) => named_args[k],
+        });
+        let data_arg = binding.slots[1].map(|src| match src {
+            ArgSource::Positional(k) => pos_args[k],
+            ArgSource::Named(k) => named_args[k],
+        });
+        if let Some(fa) = formula_arg {
+            match &fa.value.kind {
+                ExprKind::Formula { lhs, rhs } => {
+                    if let Some(l) = lhs {
+                        self.check_tidy_expr(l, false);
+                    } else {
+                        self.error(
+                            Diagnostic::check(
+                                "E0306",
+                                "`lm` needs a two-sided formula such as `y ~ x1 + x2`",
+                                fa.value.span,
+                            )
+                            .with_label("missing response variable on left of `~`"),
+                        );
+                    }
+                    self.check_tidy_expr(rhs, false);
+                }
+                _ => {
+                    self.check_expr(&fa.value);
+                }
+            }
+        }
+        if let Some(da) = data_arg {
+            let dt = self.check_expr(&da.value);
+            if !matches!(
+                dt,
+                Ty::DataFrame | Ty::GroupedDataFrame | Ty::Na | Ty::Unknown
+            ) {
+                self.error(
+                    Diagnostic::check(
+                        "E0306",
+                        format!("`data` argument to `lm` must be a `DataFrame`, found `{dt}`"),
+                        da.value.span,
+                    )
+                    .with_label("expected `DataFrame`"),
+                );
+            }
+        }
+        Ty::Record
+    }
+
     fn check_call(&mut self, callee: &Expr, args: &[Arg], span: Span) -> Ty {
+        // Handle tidy verbs and `lm` before eagerly checking arguments, so
+        // bare column names and formulas do not raise false errors.
+        if let ExprKind::Ident(name) = &callee.kind {
+            if self.summarise_depth > 0 && name == "count" && self.lookup("count").is_none() {
+                if !args.is_empty() {
+                    self.error(
+                        Diagnostic::check(
+                            "E0305",
+                            format!("`count` takes 0 arguments but {} were given", args.len()),
+                            span,
+                        )
+                        .with_label("wrong number of arguments")
+                        .with_help("the signature is `count()`"),
+                    );
+                    for a in args {
+                        self.check_expr(&a.value);
+                    }
+                }
+                return Ty::Int;
+            }
+            if let Some((_, info)) = self.lookup(name) {
+                if let BindKind::Builtin(sig) = info.kind {
+                    match sig.name {
+                        "data_frame" => return self.check_data_frame_call(args, span),
+                        "filter" => return self.check_filter_call(args, span),
+                        "mutate" | "summarise" | "summarize" => {
+                            return self.check_mutate_or_summarise(sig.name, args, span);
+                        }
+                        "select" | "group_by" => {
+                            return self.check_select_or_group_by(sig.name, args, span);
+                        }
+                        "arrange" => return self.check_arrange_call(args, span),
+                        "lm" => return self.check_lm_call(args, span),
+                        _ => {}
+                    }
+                }
+            }
+        }
+
         let arg_tys: Vec<Ty> = args.iter().map(|a| self.check_expr(&a.value)).collect();
         let n_pos = args.iter().filter(|a| a.name.is_none()).count();
         let named: Vec<&str> = args
@@ -1220,6 +1594,24 @@ fn builtin_ret(name: &str, slots: &[Option<Ty>], extra: &[Ty]) -> Ty {
                 _ => Ty::Unknown,
             }
         }
+        "data_frame" | "read_csv" | "head" | "tail" | "filter" | "mutate" | "select"
+        | "arrange" | "summarise" | "summarize" | "inner_join" | "left_join" => Ty::DataFrame,
+        "group_by" => Ty::GroupedDataFrame,
+        "write_csv" => Ty::Unit,
+        "nrow" | "ncol" => Ty::Int,
+        "names" => Ty::vec_of(Ty::Str),
+        "cov" | "cor" => Ty::Float,
+        "quantile" => match slots.get(1).cloned().flatten() {
+            Some(Ty::Vec(_)) => Ty::vec_of(Ty::Float),
+            Some(Ty::Int | Ty::Float) => Ty::Float,
+            _ => Ty::Unknown,
+        },
+        "lm" => Ty::Record,
+        "runif" | "rnorm" => Ty::vec_of(Ty::Float),
+        "sample" => match &x {
+            Ty::Vec(_) => x,
+            _ => Ty::Unknown,
+        },
         _ => Ty::Unknown,
     }
 }

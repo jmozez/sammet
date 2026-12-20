@@ -1,0 +1,30 @@
+#!/usr/bin/env sammet
+# Simulated multivariate linear regression using deterministic seeded sampling.
+
+let n = 100
+let x1 = runif(n, min = 0.0, max = 10.0, seed = 101)
+let x2 = rnorm(n, mean = 5.0, sd = 2.0, seed = 202)
+let noise = rnorm(n, mean = 0.0, sd = 0.8, seed = 303)
+
+# True model: y = 3.0 + 1.5 * x1 - 0.7 * x2 + noise
+let y = 3.0 + 1.5 * x1 - 0.7 * x2 + noise
+
+let sim = data_frame(x1 = x1, x2 = x2, y = y)
+print("simulated rows:", nrow(sim), "cols:", ncol(sim))
+
+# Draw a small reproducible subset of row indices
+let idx = sample(0..n, 5, replace = false, seed = 42)
+print("sample indices:", idx)
+
+let fit = lm(y ~ x1 + x2, data = sim)
+print("coefficients:", fit.coefficients)
+print("std_errors:", fit.std_errors)
+print("r_squared:", round(fit.r_squared, 4))
+print("adj_r_squared:", round(fit.adj_r_squared, 4))
+print("sigma:", round(fit.sigma, 4))
+
+# Residual diagnostics
+let resid = fit.residuals
+print("residual mean:", round(mean(resid), 10))
+print("residual sd:", round(sd(resid), 4))
+print("residual quartiles:", round(quantile(resid, [0.25, 0.5, 0.75]), 4))

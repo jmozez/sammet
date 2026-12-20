@@ -352,3 +352,94 @@ fn type_rules() {
         "Vec<Vec<String>>"
     );
 }
+
+// ----- stage 2: data frames, tidy verbs, lm, stats and rng -------------------
+
+#[test]
+fn tidy_verbs_and_data_frame_access_check_cleanly() {
+    ok("
+        let trees = data_frame(
+            species = [\"oak\", \"pine\", \"oak\"],
+            height = [12.0, 15.5, na],
+            diameter = [0.4, 0.5, 0.3],
+        )
+        let h1 = trees.height
+        let h2 = trees[\"height\"]
+        let thr = 10.0
+        let summary = trees
+            |> filter(height != na && height > thr)
+            |> mutate(ratio = height / diameter, centered = height - mean(height, na_rm = true))
+            |> select(species, height, ratio)
+            |> arrange(height, desc = true)
+            |> group_by(species)
+            |> summarise(mean_h = mean(height), n = count())
+        let summary2 = trees |> summarize(n = count())
+        let s2 = trees |> select(\"species\", \"height\") |> arrange(\"height\")
+        let n = nrow(summary)
+        let c = ncol(summary)
+        let cols = names(summary)
+        let top = head(summary, 3)
+        let bot = tail(summary)
+        let j1 = inner_join(trees, summary, by = \"species\")
+        let j2 = left_join(trees, summary, by = \"species\")
+    ");
+}
+
+#[test]
+fn lm_formula_and_record_access_check_cleanly() {
+    ok("
+        let trees = data_frame(
+            height = [10.0, 12.0, 14.0, 16.0],
+            diameter = [1.0, 2.0, 3.0, 4.0],
+            species = [\"oak\", \"oak\", \"pine\", \"pine\"],
+        )
+        let fit = lm(height ~ diameter + species, data = trees)
+        let coef = fit.coefficients
+        let slope = fit.coefficients[\"diameter\"]
+        let se = fit.std_errors
+        let r2 = fit.r_squared
+        let fitted = fit.fitted
+        let resid = fit.residuals
+    ");
+}
+
+#[test]
+fn stage2_checker_errors_keep_locations() {
+    let d = one("data_frame([1, 2])", "E0307");
+    assert_eq!((d.span.line, d.span.col), (1, 12));
+
+    let d = one("let df = data_frame(x = [1])\nfilter(df, 42)", "E0306");
+    assert_eq!((d.span.line, d.span.col), (2, 12));
+
+    let d = one("let df = data_frame(x = [1])\nprint(df[0])", "E0306");
+    assert_eq!((d.span.line, d.span.col), (2, 10));
+
+    let d = one("let df = data_frame(x = [1])\nlm(~ x, data = df)", "E0306");
+    assert_eq!((d.span.line, d.span.col), (2, 4));
+
+    let d = one(
+        "let df = data_frame(x = [1])\narrange(df, x, desc = 1)",
+        "E0306",
+    );
+    assert_eq!((d.span.line, d.span.col), (2, 23));
+
+    // Formulas outside `lm` remain E0390.
+    one("let f = height ~ diameter", "E0390");
+    // Member access on non-DataFrame/Record scalars remains E0390.
+    one("let x = 1\nx.field", "E0390");
+}
+
+#[test]
+fn stats_and_rng_builtins_check_cleanly() {
+    ok("
+        let x = [1.0, 2.0, 3.0, 4.0, 5.0]
+        let y = [2.0, 4.0, 5.0, 4.0, 5.0]
+        let q1: Float = quantile(x, 0.5)
+        let qs: Vec<Float> = quantile(x, [0.25, 0.5, 0.75], na_rm = true)
+        let cv: Float = cov(x, y)
+        let cr: Float = cor(x, y, na_rm = true)
+        let u: Vec<Float> = runif(10, min = 0.0, max = 1.0, seed = 42)
+        let z: Vec<Float> = rnorm(10, mean = 0.0, sd = 1.0, seed = 42)
+        let s: Vec<Float> = sample(x, 3, replace = false, seed = 42)
+    ");
+}

@@ -4,7 +4,7 @@ Written on 20 Dec 2026 by jmozez. Version 0.1 (draft).
 
 This document is the Stage 1 language specification named in section 15 of the [design plan](design-plan.md). It fixes the grammar, types, error format and core standard library that the first sammet interpreter must implement, and it records which parts of the language are parsed now but given meaning in later stages. Where this document and the illustrative examples in the design plan differ, this document wins.
 
-**Status:** specification only. No sammet code has been implemented or benchmarked. Speed statements are design goals.
+**Status:** Stage 1 core and Stage 2 data frames, tidy pipe verbs, CSV I/O, descriptive statistics (`quantile`, `cov`, `cor`), ordinary least squares regression (`lm` with formulas), and deterministic seeded sampling (`runif`, `rnorm`, `sample`) are implemented. Data frames currently use a pure-Rust columnar backend with CSV I/O; Polars and Parquet are planned for a later stage. Speed statements remain design goals.
 
 ## Contents
 
@@ -40,9 +40,9 @@ sammet is a programming language for statistics, mathematics and engineering, de
 4. **Safe defaults.** Missing values are explicit and propagate predictably. Integer overflow, out-of-range indexing and mismatched vector lengths are errors, not silent wrap-around, recycling or truncation.
 5. **Speed, stated honestly.** The goal is **Rust-level speed on heavy computation**, through compiled Rust kernels in the standard library and, in a later stage, native code generated for hot typed loops. sammet aims to be much faster than R and Python on heavy numeric work and far easier to write than Rust. sammet does not claim to be faster than Rust, and benchmarks will compare against Rust directly and report results as they are.
 
-### What Stage 1 covers
+### What Stage 1 and Stage 2 cover
 
-Stage 1 defines the core language: bindings, functions, control flow, scalars, vectors, missing values, the pipe, the error format and a core set of built-in functions. Formulas, unit values and dimensional checking, data frames, symbolic maths and the MCP server are specified here only as far as their syntax, so that later stages extend the language rather than change it.
+Stage 1 defines the core language: bindings, functions, control flow, scalars, vectors, missing values, the pipe, the error format and a core set of built-in functions. Stage 2 adds `DataFrame`, `GroupedDataFrame` and `Record` values, member access and string indexing, CSV I/O (using a pure-Rust columnar backend; Polars and Parquet remain planned), tidy pipe verbs, `quantile`, `cov`, `cor`, `lm` with two-sided additive formulas, and deterministic seeded sampling (`runif`, `rnorm`, `sample`). Unit values and dimensional checking, symbolic maths, non-linear curve fitting, the Cranelift JIT and the MCP server remain planned for later stages.
 
 ## 2. Source files
 
@@ -314,7 +314,7 @@ unit_atom     = IDENT | "1" | "(" unit_expr ")" ;
 
 (* Types *)
 type          = base_type [ "[" unit_expr "]" ] ;
-base_type     = IDENT                                   (* Int, Float, Bool, String, Na, Unit, i64, f64 *)
+base_type     = IDENT                                   (* Int, Float, Bool, String, DataFrame, GroupedDataFrame, Record, Na, Unit, i64, f64 *)
               | IDENT "<" type ">"                      (* Vec<T> *)
               | "Fn" "(" [ type { "," type } ] ")" "->" type ;
 ```
@@ -470,15 +470,17 @@ print(w[1][0])              # -> 3.0
 - A vector literal `[e1, e2, ...]` creates a `Vec<T>` (section 5.5). A trailing comma is allowed.
 - **Indexing is 0-based**, as in Rust. This matches the design plan's `path[i - 1]` example, where `path` starts as `[0.0]` and grows by one element per step.
 - The index must be an `Int`. An index below 0 or at or beyond `length(v)` is `RuntimeError` `E0401`, which reports the index and the length. There is no negative indexing from the end and no R-style exclusion with negative indices. Indexing with `na` is `RuntimeError` `E0406`.
-- Indexing with a range or a `Vec<Int>` (slicing), and with names, is **later stage**.
+- Indexing with a `String` selects a column from a `DataFrame` or `GroupedDataFrame` (returning a `Vec<T>`) or a field from a `Record`: `trees["height"]`, `fit["r_squared"]`.
+- Indexing a vector with a range or a `Vec<Int>` (slicing) is **later stage**.
 - How row numbers are shown in data frames (where the design plan mentions 1-based thinking) is decided with the data frame specification; it does not change vector indexing.
 
 ### 4.10 Member access and method calls
 
 - `v.push(x)`, where `v` is a mutable place holding a vector, is **Stage 1 core** and is shorthand for `v = push(v, x)`. This supports the design plan's `path.push(...)` style.
-- All other member access, such as `fit.coefficients` or `rng.normal(0.0, 1.0)`, is **parsed, later stage** (records, models and objects), and gives `CheckError` `E0390` in Stage 1.
+- Member access `.name` on a `DataFrame` or `GroupedDataFrame` returns that column as a vector (`trees.height`), and member access on a `Record` returns the named field (`fit.coefficients`, `fit.r_squared`). Nested member access such as `fit.coefficients.diameter` works directly.
+- Member access on other types and method calls other than `.push(x)` (such as `rng.normal(0.0, 1.0)`) are **parsed, later stage**, and give `CheckError` `E0390`.
 
-### 4.11 Formulas (parsed, later stage)
+### 4.11 Formulas
 
 ```sammet
 y ~ x1 + x2                 # two-sided formula
@@ -487,9 +489,9 @@ height ~ diameter + species
 deflection ~ a * load^b     # non-linear model formula (design plan example)
 ```
 
-- The formula operator `~` is reserved for statistical and curve-fitting models. Its operands are parsed with the ordinary expression grammar and kept **unevaluated** as a formula value.
-- In Stage 1, a formula is accepted by the parser and the formatter, and the checker reports `CheckError` `E0390`: "formulas are parsed but not yet supported; they arrive with the statistics stage".
-- In the statistics stage, formula operands are interpreted symbolically (for example `+` adds a term), and additional term operators such as interaction may be added inside formulas only.
+- The formula operator `~` keeps its operands **unevaluated** as a formula AST node.
+- Two-sided additive formulas of column names (`y ~ x1 + x2`, optionally with intercept term `1`) are supported inside `lm(formula, data)` (section 8.2).
+- Formulas used outside `lm`, one-sided formulas, or non-additive formula terms (such as interactions or non-linear expressions) are **later stage**; standalone formulas report `CheckError` `E0390` and unsupported `lm` formula forms report `RuntimeError` `E0407`.
 
 ### 4.12 Units (parsed, later stage)
 
@@ -506,6 +508,9 @@ Unit literals (`9.81 [m/s^2]`) and unit-annotated types (`Float[m/s]`, `f64[m/s]
 | `Bool` | `true`, `false` | Not a number: `true + 1` is an error. |
 | `String` | UTF-8 text | Immutable. |
 | `Vec<T>` | ordered, homogeneous sequence of `T` | `T` may be any type, including `Vec`. |
+| `DataFrame` | columnar table of equal-length named columns | Pure-Rust columnar backend with CSV I/O in Stage 2; Polars and Parquet are planned for a later stage. Missing values are stored natively as `na`. |
+| `GroupedDataFrame` | `DataFrame` paired with grouping column names | Created by `group_by` and consumed by `summarise`/`summarize`. |
+| `Record` | ordered collection of named fields | Returned by `lm` and similar structured functions. Fields are accessed with `r.field` or `r["field"]`. |
 | `Na` | `na` | Type of the bare literal `na` when no other type is known (section 5.7). |
 | `Unit` | `()` | Value of statements, loops, `print` and `if` without `else`. |
 | `Fn` | functions | Written `Fn(T1, T2) -> R` in annotations. |
@@ -801,7 +806,7 @@ All of these are available without any import. "Vectorised" means that given a `
 | Function | Signature | Behaviour |
 |---|---|---|
 | `print` | `print(x, ...) -> Unit` | Prints its arguments separated by one space, then a newline. Strings print without quotes at the top level and with quotes inside vectors. Floats always show a decimal point or exponent (`3.0`, `1e-7`) using the shortest form that reads back exactly. Vectors print as `[1, 2, 3]`; missing values as `na`. |
-| `typeof` | `typeof(x) -> String` | Type name: `"Int"`, `"Float"`, `"Bool"`, `"String"`, `"Na"`, `"Unit"`, `"Fn"`, or `"Vec<T>"` with `T` filled in, for example `"Vec<Float>"`. |
+| `typeof` | `typeof(x) -> String` | Type name: `"Int"`, `"Float"`, `"Bool"`, `"String"`, `"Na"`, `"Unit"`, `"Fn"`, `"DataFrame"`, `"GroupedDataFrame"`, `"Record"`, or `"Vec<T>"` with `T` filled in, for example `"Vec<Float>"`. |
 | `length` | `length(x) -> Int` | Number of elements of a vector, or number of characters (Unicode scalar values) of a string. `length(na)` is `RuntimeError` `E0406`. |
 
 #### Mathematics (vectorised; `na` in gives `na` out)
@@ -849,16 +854,86 @@ Numerical accuracy: `sum`, `mean`, `var` and `sd` on Floats use a compensated or
 
 Constants are predeclared immutable bindings and may be shadowed. They do not affect number literals: `1e5` is still a Float literal.
 
-### 8.2 Planned modules for later stages
+### 8.2 Stage 2 data frames, statistics and seeded sampling
+
+All of these are available without any import.
+
+> **Backend note:** Data frames currently use a pure-Rust columnar backend (each column stored as a `Vec<Value>` with native `na`) and RFC 4180 CSV I/O. Polars, Arrow and Parquet support are planned for a later stage.
+
+#### Data frame construction, CSV I/O and inspection
+
+| Function | Signature | Behaviour |
+|---|---|---|
+| `data_frame` | `data_frame(col = vec, ...) -> DataFrame` | Constructs a data frame from named column vectors of equal length (mismatched lengths are `E0404`; duplicate names are `E0407`). Mixed `Int`/`Float` columns promote to `Float`. |
+| `read_csv` | `read_csv(path) -> DataFrame` | Reads an RFC 4180 CSV file with a header row. Empty cells, `na` and `NA` parse as `na`. Each column's type is inferred as `Int`, `Float`, `Bool` or `String`. |
+| `write_csv` | `write_csv(df, path) -> Unit` | Writes a data frame as an RFC 4180 CSV file with a header row. `na` is written as an empty cell so `read_csv` round-trips cleanly. |
+| `nrow` | `nrow(df) -> Int` | Number of rows in a `DataFrame` or `GroupedDataFrame`. |
+| `ncol` | `ncol(df) -> Int` | Number of columns in a `DataFrame` or `GroupedDataFrame`. |
+| `names` | `names(df) -> Vec<String>` | Column names of a `DataFrame` or `GroupedDataFrame`, or field names of a `Record`. |
+| `head` | `head(df, n = 6) -> DataFrame` | First `n` rows (`n` must be non-negative). |
+| `tail` | `tail(df, n = 6) -> DataFrame` | Last `n` rows (`n` must be non-negative). |
+
+Printing a `DataFrame` or `GroupedDataFrame` renders an aligned table with numeric columns right-aligned, truncated neatly past 20 rows. Columns can be accessed with member syntax (`df.col`) or string indexing (`df["col"]`), returning a `Vec<T>`.
+
+#### Tidy pipe verbs
+
+All tidy verbs take a `DataFrame` (or `GroupedDataFrame` where applicable) as their first argument so they compose naturally with `|>`.
+
+| Function | Signature | Behaviour |
+|---|---|---|
+| `filter` | `filter(df, cond) -> DataFrame` | Evaluates `cond` row by row with columns in scope. Keeps rows where `cond` is `true`; `false` and `na` rows are dropped. |
+| `mutate` | `mutate(df, col = expr, ...) -> DataFrame` | Evaluates each expression in column scope (vectors of length `nrow(df)` or scalars broadcast to all rows), adding or replacing columns in order so later arguments can refer to earlier ones. |
+| `select` | `select(df, col1, ...) -> DataFrame` | Keeps the named columns (bare identifiers or strings) in the given order. Duplicate selection is `E0407`. |
+| `arrange` | `arrange(df, col, desc = false) -> DataFrame` | Sorts rows by `col` (bare identifier or string), ascending by default or descending when `desc = true`. `na` values are always placed last. |
+| `group_by` | `group_by(df, col1, ...) -> GroupedDataFrame` | Marks grouping columns (bare identifiers or strings), validating that each exists. Groups preserve order of first appearance. |
+| `summarise` | `summarise(df, name = expr, ...) -> DataFrame` | Evaluates each named summary expression per group (or over the whole frame if ungrouped) in column scope. Inside `summarise`, `count()` returns the group's row count (`Int`). Each summary expression must evaluate to a scalar. `summarize` is accepted as an alias. |
+| `inner_join` | `inner_join(left, right, by) -> DataFrame` | Hash inner join on column name `by` (`String`). Duplicate non-key column names receive `_x` and `_y` suffixes. |
+| `left_join` | `left_join(left, right, by) -> DataFrame` | Hash left join on column name `by` (`String`). Unmatched rows fill right-hand columns with `na`. Duplicate non-key column names receive `_x` and `_y` suffixes. |
+
+#### Statistics and linear regression
+
+| Function | Signature | Behaviour |
+|---|---|---|
+| `quantile` | `quantile(x, probs, na_rm = false)` | R Type 7 sample quantile with linear interpolation (`h = (n - 1) * p`). `probs` may be a scalar probability or a vector of probabilities in `[0.0, 1.0]`; returns `Float` or `Vec<Float>`. Empty input or out-of-range probabilities are `E0407`. |
+| `cov` | `cov(x, y, na_rm = false) -> Float` | Sample covariance (denominator `n - 1`) of two equal-length numeric vectors. With `na_rm = true`, pairs containing `na` are dropped together. Fewer than 2 complete observations is `E0407`. |
+| `cor` | `cor(x, y, na_rm = false) -> Float` | Pearson correlation coefficient of two equal-length numeric vectors. Pairwise complete observations are used when `na_rm = true`. Zero variance or fewer than 2 complete observations is `E0407`. |
+| `lm` | `lm(formula, data) -> Record` | Ordinary least squares linear regression solved with pure-Rust Householder QR decomposition. `formula` must be a two-sided additive formula of column names (`y ~ x1 + x2`, constant `1` allowed). Rows with `na` in the response or any used predictor are dropped. Numeric (`Int`, `Float`), `Bool` (`true` = 1, `false` = 0) and categorical (`String`, dummy-coded with the alphabetically first level as reference, named `<col>_<level>`) predictors are supported. Rank-deficient designs or `n <= p` are `E0407`. |
+
+The `Record` returned by `lm` contains these fields:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `coefficients` | `Record` | Estimated coefficients keyed by term name (`(Intercept)`, predictor names, and dummy term names). |
+| `std_errors` | `Record` | Standard errors of the coefficient estimates, keyed by term name. |
+| `t_values` | `Record` | t-statistics (`estimate / std_error`), keyed by term name. |
+| `r_squared` | `Float` | Coefficient of determination (R^2). |
+| `adj_r_squared` | `Float` | Adjusted R^2. |
+| `sigma` | `Float` | Residual standard error (`sqrt(RSS / df_residual)`). |
+| `df_residual` | `Int` | Residual degrees of freedom (`n - p`). |
+| `n` | `Int` | Number of complete observations used in the fit. |
+| `fitted` | `Vec<Float>` | Fitted response values for the used observations. |
+| `residuals` | `Vec<Float>` | Residuals (`y - fitted`) for the used observations. |
+
+#### Seeded sampling
+
+Sampling functions use a deterministic pure-Rust PRNG (SplitMix64 seeding Xoshiro256**) so calls with the same `seed` always produce identical output across platforms.
+
+| Function | Signature | Behaviour |
+|---|---|---|
+| `runif` | `runif(n, min = 0.0, max = 1.0, seed = 42) -> Vec<Float>` | Generates `n` uniform random draws in `[min, max)`. Requires finite bounds with `min <= max`. |
+| `rnorm` | `rnorm(n, mean = 0.0, sd = 1.0, seed = 42) -> Vec<Float>` | Generates `n` normal random draws using the Box-Muller transform. Requires finite `mean` and non-negative finite `sd`. |
+| `sample` | `sample(x, n, replace = false, seed = 42) -> Vec<T>` | Samples `n` elements from vector `x`, without replacement by default (`n <= length(x)`) or with replacement when `replace = true`. |
+
+### 8.3 Planned modules for later stages
 
 These modules are specified in later stages. Names here are indicative; the module system (`use`) is itself a later-stage feature, and some functions may remain available without an import.
 
 | Area | Planned contents | Engine (from the design plan) |
 |---|---|---|
-| Data frames and input/output | `read_csv`, `read_parquet`, `write_parquet`; tidy-style verbs `filter`, `mutate`, `select`, `arrange`, `group_by`, `summarise`, `join`, `count`; lazy execution and larger-than-memory data | Polars, Arrow and Parquet |
+| Data frames (columnar/lazy) and Parquet | `read_parquet`, `write_parquet`; lazy execution and larger-than-memory data (replacing or complementing the current pure-Rust CSV backend) | Polars, Arrow and Parquet |
 | Linear algebra | `matrix`, `vector`, matrix arithmetic, `solve_linear`, `qr`, `svd`, `eigenvalues`, sparse matrices | faer, with nalgebra, ndarray and sprs where needed |
-| Random numbers | `random(seed)` generators with independent seeded streams per thread or task, recorded in results | rand, rand_chacha |
-| Distributions and statistical models | density, distribution, quantile and random functions for common distributions; `quantile`; tests; `lm`, `glm` with formulas; `bootstrap` and permutation methods run in parallel with fixed seeds | statrs, linfa, sammet's own code checked against reference results |
+| Random number streams | `random(seed)` generators with independent seeded streams per thread or task, recorded in results (building on the current seeded `runif`, `rnorm` and `sample`) | rand, rand_chacha |
+| Distributions and statistical models | density, distribution, quantile and random functions for common distributions; hypothesis tests; `glm` and richer formula syntax; `bootstrap` and permutation methods run in parallel with fixed seeds | statrs, linfa, sammet's own code checked against reference results |
 | Symbolic maths | `expr`, `simplify`, `diff`, `integrate`, `solve`, Gröbner bases, `check_solution`, with results checked by substituting back and derivation logs kept | Alkahest (`alkahest-cas`, pinned version) |
 | Differential equations and optimisation | `solve_ode` (for example `method = "rk45"`), `fit_curve` with non-linear formulas, `optimise` and root finding, linear and quadratic programming | diffsol, ode_solvers, argmin, levenberg-marquardt, good_lp, highs, clarabel |
 | Units | unit catalogue, conversion and dimensional checking (section 6) | uom or Alkahest units |
@@ -867,34 +942,42 @@ These modules are specified in later stages. Names here are indicative; the modu
 
 Every built-in function, now and later, will also have a machine-readable description (name, purpose, parameters, types, units, defaults, `na` behaviour and examples) for AI tools, as described in section 8 of the design plan.
 
-## Appendix A: Stage 1 core and later stages
+## Appendix A: Implementation status
 
-| Feature | Stage 1 core | Parsed, later stage | Reserved |
+| Feature | Implemented | Parsed, later stage | Reserved |
 |---|---|---|---|
-| `let`, `let mut`, shadowing, assignment, index assignment | yes | | |
-| `fn` with optional types, implicit and explicit return, recursion | yes | | |
+| `let`, `let mut`, shadowing, assignment, index assignment | yes (Stage 1) | | |
+| `fn` with optional types, implicit and explicit return, recursion | yes (Stage 1) | | |
 | Default parameter values | | | yes |
 | Anonymous functions `\|x\| ...`, trailing block arguments | | | yes |
-| `if`/`else` expressions, `while`, `for ... in`, `break`, `continue` | yes | | |
+| `if`/`else` expressions, `while`, `for ... in`, `break`, `continue` | yes (Stage 1) | | |
 | `break` with a value, `loop`, `match` | | | yes |
-| `Int`, `Float`, `Bool`, `String`, `Vec<T>`, `Na`, `Unit`, `Fn` | yes | | |
-| Numeric promotion, element-wise arithmetic, scalar broadcasting | yes | | |
-| `na` propagation and three-valued logic | yes | | |
-| Half-open `Int` ranges `a..b` | yes | | |
+| `Int`, `Float`, `Bool`, `String`, `Vec<T>`, `Na`, `Unit`, `Fn` | yes (Stage 1) | | |
+| `DataFrame`, `GroupedDataFrame`, `Record` | yes (Stage 2) | | |
+| Numeric promotion, element-wise arithmetic, scalar broadcasting | yes (Stage 1) | | |
+| `na` propagation and three-valued logic | yes (Stage 1) | | |
+| Half-open `Int` ranges `a..b` | yes (Stage 1) | | |
 | Float or unit ranges, inclusive range `..=` | | | yes |
-| Pipe `\|>` into the first argument | yes | | |
+| Pipe `\|>` into the first argument | yes (Stage 1) | | |
 | Pipe placeholder | | | yes |
-| Positional and named arguments | yes | | |
-| 0-based indexing with `Int` | yes | | |
-| Slicing, name indexing | | | yes |
-| `v.push(x)` | yes | | |
+| Positional and named arguments | yes (Stage 1) | | |
+| 0-based indexing with `Int` on vectors | yes (Stage 1) | | |
+| String indexing on `DataFrame`, `GroupedDataFrame` and `Record` | yes (Stage 2) | | |
+| Vector slicing | | | yes |
+| `v.push(x)` | yes (Stage 1) | | |
+| Member access `.name` on `DataFrame`, `GroupedDataFrame` and `Record` | yes (Stage 2) | | |
 | Other member access and method calls | | yes | |
-| Formulas `y ~ x1 + x2` | | yes | |
+| Two-sided additive formulas in `lm(formula, data)` | yes (Stage 2) | | |
+| Standalone formulas, one-sided formulas, non-linear formulas | | yes | |
 | Unit literals and unit-annotated types | | yes | |
 | Dimensional checking | | later stage (not parsed separately) | |
-| Human-readable errors with codes, location, source line and carets | yes | | |
+| Human-readable errors with codes, location, source line and carets | yes (Stage 1) | | |
 | JSON errors (`--json`) | | later stage | |
-| Core built-ins and constants (section 8.1) | yes | | |
+| Core built-ins and constants (section 8.1) | yes (Stage 1) | | |
+| Pure-Rust columnar `DataFrame`, CSV I/O, tidy pipe verbs (section 8.2) | yes (Stage 2) | | |
+| `quantile`, `cov`, `cor`, `lm` (section 8.2) | yes (Stage 2) | | |
+| Seeded sampling `runif`, `rnorm`, `sample` (section 8.2) | yes (Stage 2) | | |
+| Polars backend, Parquet I/O, Cranelift JIT, Alkahest, MCP server | | later stage | |
 | Modules and `use` | | | yes |
 | Hexadecimal, octal and binary literals, raw and multi-line strings | | | yes |
 
