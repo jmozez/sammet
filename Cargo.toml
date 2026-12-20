@@ -12,6 +12,7 @@ version = "0.1.0"
 edition = "2021"
 authors = ["jmozez"]
 repository = "https://github.com/jmozez/sammet"
+license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
 sammet-syntax = { path = "crates/sammet-syntax", version = "0.1.0" }
