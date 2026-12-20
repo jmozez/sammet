@@ -1,0 +1,11 @@
+[package]
+name = "sammet-vm"
+description = "Interpreter for checked sammet programs"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+sammet-syntax.workspace = true
+sammet-check.workspace = true

@@ -1,0 +1,9 @@
+[package]
+name = "sammet-syntax"
+description = "Source spans, diagnostics, lexer, syntax tree and parser for the sammet language"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
