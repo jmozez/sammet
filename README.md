@@ -115,7 +115,7 @@ let g = 9.81 [m/s^2]
 
 ## Licence
 
-The licence is to be decided.
+sammet is dual-licenced under either the [MIT licence](LICENSE-MIT) or the [Apache Licence, Version 2.0](LICENSE-APACHE), at your option.
 
 ## Author
 

@@ -496,5 +496,5 @@ See `sammet-architecture.png`.
 1. **When to start building.**
 2. **Scope order:** for example statistics first, then maths and engineering, or core language and maths together.
 3. **HPC target:** single machine and Slurm arrays first, multi-node and GPUs later (suggested).
-4. **Licence for sammet itself** (for example MIT or Apache-2.0), which also affects how the LGPL symbolic maths dependencies can be bundled.
+4. **Licence for sammet itself:** settled as dual `MIT OR Apache-2.0` (`LICENSE-MIT` and `LICENSE-APACHE`). The LGPL symbolic maths dependencies still need a licence check before shipping prebuilt binaries (section 6).
 5. **Final grammar details**, to settle in the language specification. The file extension is settled as `.sam`, because GitHub Linguist treats `.smt` as SMT-LIB and `.st` as Smalltalk, while `.sam` is unassigned.
