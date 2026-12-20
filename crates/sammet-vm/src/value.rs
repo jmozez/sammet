@@ -7,10 +7,12 @@ use sammet_check::builtins::BuiltinSig;
 use sammet_check::Ty;
 use sammet_syntax::ast::FnDecl;
 
+use crate::dataframe::{DataFrame, GroupedDataFrame, RecordValue};
 use crate::env::Env;
 
-/// A sammet value. Vectors are reference counted and copied on write, which
-/// gives value semantics without copying on every assignment (section 5.1).
+/// A sammet value. Vectors, data frames and records are reference counted and
+/// copied on write, which gives value semantics without copying on every
+/// assignment (section 5.1).
 #[derive(Clone)]
 pub enum Value {
     Int(i64),
@@ -20,6 +22,9 @@ pub enum Value {
     Na,
     Unit,
     Vec(Rc<VecValue>),
+    DataFrame(Rc<DataFrame>),
+    GroupedDataFrame(Rc<GroupedDataFrame>),
+    Record(Rc<RecordValue>),
     Func(Rc<Function>),
     Builtin(&'static BuiltinSig),
 }
@@ -68,6 +73,9 @@ impl Value {
             Value::Na => Ty::Na,
             Value::Unit => Ty::Unit,
             Value::Vec(v) => Ty::vec_of(v.elem.clone()),
+            Value::DataFrame(_) => Ty::DataFrame,
+            Value::GroupedDataFrame(_) => Ty::GroupedDataFrame,
+            Value::Record(_) => Ty::Record,
             Value::Func(_) | Value::Builtin(_) => Ty::Fn,
         }
     }
@@ -109,6 +117,19 @@ impl Value {
                     item.write(out, true);
                 }
                 out.push(']');
+            }
+            Value::DataFrame(df) => {
+                out.push_str(&df.display());
+            }
+            Value::GroupedDataFrame(gdf) => {
+                out.push_str(&gdf.display());
+            }
+            Value::Record(rec) => {
+                if quote {
+                    out.push_str(&rec.format_repr());
+                } else {
+                    out.push_str(&rec.format_display());
+                }
             }
             Value::Func(f) => {
                 out.push_str("<fn ");
@@ -173,6 +194,9 @@ pub fn coerce(v: Value, t: &Ty) -> Option<Value> {
         | (Ty::Bool, v @ Value::Bool(_))
         | (Ty::Str, v @ Value::Str(_))
         | (Ty::Unit, v @ Value::Unit)
+        | (Ty::DataFrame, v @ Value::DataFrame(_))
+        | (Ty::GroupedDataFrame, v @ Value::GroupedDataFrame(_))
+        | (Ty::Record, v @ Value::Record(_))
         | (Ty::Fn, v @ (Value::Func(_) | Value::Builtin(_))) => Some(v),
         (Ty::Vec(te), Value::Vec(vv)) => {
             if vv.elem == **te || **te == Ty::Na {

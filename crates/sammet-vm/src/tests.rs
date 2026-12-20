@@ -678,3 +678,646 @@ fn globals_persist_between_programs() {
         }
     }
 }
+
+// ----- stage 2: data frames, tidy verbs, stats, lm and rng ------------------
+
+fn assert_close(actual: f64, expected: f64, tol: f64, label: &str) {
+    assert!(
+        (actual - expected).abs() <= tol,
+        "{label}: expected {expected}, got {actual} (diff = {})",
+        (actual - expected).abs()
+    );
+}
+
+fn eval_val(src: &str) -> Value {
+    match run(src).1 {
+        Ok(v) => v,
+        Err(d) => panic!("run failed for {src:?}: {d}"),
+    }
+}
+
+fn as_float(v: &Value) -> f64 {
+    match v {
+        Value::Float(f) => *f,
+        Value::Int(i) => *i as f64,
+        other => panic!("expected Float, got {other:?}"),
+    }
+}
+
+#[test]
+fn data_frame_construction_inspection_and_access() {
+    let src = "
+        let df = data_frame(
+            species = [\"oak\", \"pine\", \"birch\"],
+            height = [12.5, 18.0, na],
+            age = [20, 35, 15],
+        )
+        [nrow(df), ncol(df)]
+    ";
+    assert_eq!(val(src), "[3, 3]");
+    assert_eq!(
+        val("
+            let df = data_frame(a = [1, 2], b = [3.0, 4.0])
+            names(df)
+        "),
+        "[\"a\", \"b\"]"
+    );
+    assert_eq!(
+        val("
+            let df = data_frame(a = [1, 2, 3], b = [\"x\", \"y\", \"z\"])
+            df.a
+        "),
+        "[1, 2, 3]"
+    );
+    assert_eq!(
+        val("
+            let df = data_frame(a = [1, 2, 3], b = [\"x\", \"y\", \"z\"])
+            df[\"b\"]
+        "),
+        "[\"x\", \"y\", \"z\"]"
+    );
+    assert_eq!(
+        val("
+            let df = data_frame(x = 1..10)
+            head(df).x
+        "),
+        "[1, 2, 3, 4, 5, 6]"
+    );
+    assert_eq!(
+        val("
+            let df = data_frame(x = 1..10)
+            tail(df, 3).x
+        "),
+        "[7, 8, 9]"
+    );
+    assert_eq!(
+        val("
+            let df = data_frame(x = 1..10)
+            head(df, 2).x
+        "),
+        "[1, 2]"
+    );
+
+    let d = rt_err(
+        "let df = data_frame(\n    a = [1, 2],\n    b = [1, 2, 3]\n)",
+        "E0404",
+    );
+    assert_eq!((d.span.line, d.span.col), (1, 10));
+
+    let d = rt_err("let df = data_frame(a = [1])\ndf.missing", "E0407");
+    assert_eq!((d.span.line, d.span.col), (2, 4));
+}
+
+#[test]
+fn data_frame_display_aligns_and_truncates() {
+    let small = out("
+        let df = data_frame(species = [\"oak\", \"pine\"], height = [12.5, 18.0])
+        print(df)
+    ");
+    assert!(small.contains("# DataFrame: 2 x 2"), "{small}");
+    assert!(small.contains("species"), "{small}");
+    assert!(small.contains("height"), "{small}");
+    assert!(small.contains("oak"), "{small}");
+    assert!(small.contains("12.5"), "{small}");
+
+    let big = out("
+        let df = data_frame(id = 1..26)
+        print(df)
+    ");
+    assert!(big.contains("# DataFrame: 25 x 1"), "{big}");
+    assert!(big.contains("... (5 more rows)"), "{big}");
+}
+
+#[test]
+fn csv_round_trip_and_errors() {
+    let dir = std::env::temp_dir().join(format!("sammet-vm-csv-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("trees.csv");
+    let path_str = path.to_string_lossy().replace('\\', "/");
+
+    let script = format!(
+        "
+        let df = data_frame(
+            id = [1, 2, 3],
+            height = [12.5, na, 18.25],
+            tall = [false, true, na],
+            label = [\"oak\", \"pine, tall\", na],
+        )
+        write_csv(df, \"{path_str}\")
+        let back = read_csv(\"{path_str}\")
+        back
+        "
+    );
+    let back = eval_val(&script);
+    let Value::DataFrame(df) = back else {
+        panic!("expected DataFrame");
+    };
+    assert_eq!(df.nrows, 3);
+    assert_eq!(df.names(), vec!["id", "height", "tall", "label"]);
+    assert_eq!(df.col_as_vec_value("id").unwrap().repr(), "[1, 2, 3]");
+    assert_eq!(
+        df.col_as_vec_value("height").unwrap().repr(),
+        "[12.5, na, 18.25]"
+    );
+    assert_eq!(
+        df.col_as_vec_value("tall").unwrap().repr(),
+        "[false, true, na]"
+    );
+    assert_eq!(
+        df.col_as_vec_value("label").unwrap().repr(),
+        "[\"oak\", \"pine, tall\", na]"
+    );
+
+    // Also parse explicit `na` and `NA` cells.
+    let na_path = dir.join("explicit_na.csv");
+    std::fs::write(&na_path, "a,b\n1,na\nNA,2.5\n3,\n").unwrap();
+    let na_path_str = na_path.to_string_lossy().replace('\\', "/");
+    assert_eq!(val(&format!("read_csv(\"{na_path_str}\").a")), "[1, na, 3]");
+    assert_eq!(
+        val(&format!("read_csv(\"{na_path_str}\").b")),
+        "[na, 2.5, na]"
+    );
+
+    // Missing file error carries line and column.
+    let missing = dir.join("does_not_exist.csv");
+    let missing_str = missing.to_string_lossy().replace('\\', "/");
+    let d = rt_err(&format!("let x = 1\nread_csv(\"{missing_str}\")"), "E0407");
+    assert_eq!((d.span.line, d.span.col), (2, 1));
+
+    // Malformed ragged CSV error.
+    let bad_path = dir.join("ragged.csv");
+    std::fs::write(&bad_path, "a,b\n1,2\n3\n").unwrap();
+    let bad_str = bad_path.to_string_lossy().replace('\\', "/");
+    let d = rt_err(&format!("read_csv(\"{bad_str}\")"), "E0407");
+    assert!(d.message.contains("malformed CSV row 3"), "{}", d.message);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn tidy_pipeline_verbs() {
+    // filter drops false and na, sees outer scope, rejects non-Bool with line/col.
+    assert_eq!(
+        val("
+            let thr = 10.0
+            let df = data_frame(name = [\"a\", \"b\", \"c\", \"d\"], h = [5.0, 12.0, na, 20.0])
+            df |> filter(h > thr) |> select(name) |> names()
+        "),
+        "[\"name\"]"
+    );
+    assert_eq!(
+        val("
+            let thr = 10.0
+            let df = data_frame(name = [\"a\", \"b\", \"c\", \"d\"], h = [5.0, 12.0, na, 20.0])
+            (df |> filter(h > thr)).name
+        "),
+        "[\"b\", \"d\"]"
+    );
+    let d = rt_err(
+        "let df = data_frame(x = [1, 2])\nlet bad = 1\nfilter(df, bad)",
+        "E0405",
+    );
+    assert_eq!((d.span.line, d.span.col), (3, 12));
+
+    // mutate: column-wise, scalar broadcast, chaining earlier args, overwrite existing.
+    let m = eval_val(
+        "
+        let df = data_frame(height = [10.0, 20.0, 30.0], diam = [2.0, 4.0, 5.0])
+        df |> mutate(
+            centered = height - mean(height, na_rm = true),
+            ratio = height / diam,
+            double_ratio = ratio * 2,
+            tag = \"tree\",
+            diam = diam * 10,
+        )
+    ",
+    );
+    let Value::DataFrame(mdf) = m else {
+        panic!("expected DataFrame");
+    };
+    assert_eq!(
+        mdf.col_as_vec_value("centered").unwrap().repr(),
+        "[-10.0, 0.0, 10.0]"
+    );
+    assert_eq!(
+        mdf.col_as_vec_value("ratio").unwrap().repr(),
+        "[5.0, 5.0, 6.0]"
+    );
+    assert_eq!(
+        mdf.col_as_vec_value("double_ratio").unwrap().repr(),
+        "[10.0, 10.0, 12.0]"
+    );
+    assert_eq!(
+        mdf.col_as_vec_value("tag").unwrap().repr(),
+        "[\"tree\", \"tree\", \"tree\"]"
+    );
+    assert_eq!(
+        mdf.col_as_vec_value("diam").unwrap().repr(),
+        "[20.0, 40.0, 50.0]"
+    );
+
+    // select with bare identifiers and strings preserves order.
+    assert_eq!(
+        val("
+            let df = data_frame(a = [1], b = [2], c = [3])
+            names(df |> select(c, \"a\"))
+        "),
+        "[\"c\", \"a\"]"
+    );
+
+    // arrange ascending and descending, with `na` always placed last.
+    assert_eq!(
+        val("
+            let df = data_frame(x = [3.0, na, 1.0, 2.0])
+            (df |> arrange(x)).x
+        "),
+        "[1.0, 2.0, 3.0, na]"
+    );
+    assert_eq!(
+        val("
+            let df = data_frame(x = [3.0, na, 1.0, 2.0])
+            (df |> arrange(x, desc = true)).x
+        "),
+        "[3.0, 2.0, 1.0, na]"
+    );
+
+    // group_by + summarise + count() preserves order of first appearance.
+    let g = eval_val(
+        "
+        let trees = data_frame(
+            species = [\"pine\", \"oak\", \"pine\", \"oak\", \"pine\"],
+            height = [20.0, 10.0, 24.0, 14.0, 16.0],
+        )
+        trees
+            |> group_by(species)
+            |> summarise(mean_h = mean(height), n = count())
+    ",
+    );
+    let Value::DataFrame(gdf) = g else {
+        panic!("expected DataFrame");
+    };
+    assert_eq!(
+        gdf.col_as_vec_value("species").unwrap().repr(),
+        "[\"pine\", \"oak\"]"
+    );
+    assert_eq!(
+        gdf.col_as_vec_value("mean_h").unwrap().repr(),
+        "[20.0, 12.0]"
+    );
+    assert_eq!(gdf.col_as_vec_value("n").unwrap().repr(), "[3, 2]");
+
+    // summarize alias works ungrouped too.
+    assert_eq!(
+        val("
+            let df = data_frame(x = [1, 2, 3, 4])
+            (df |> summarize(total = sum(x), n = count())).total
+        "),
+        "[10]"
+    );
+
+    // inner_join and left_join with duplicate column suffixing (_x / _y).
+    let ij = eval_val("
+        let a = data_frame(id = [1, 2, 3], val = [10, 20, 30])
+        let b = data_frame(id = [2, 3, 4], val = [200, 300, 400], label = [\"two\", \"three\", \"four\"])
+        inner_join(a, b, by = \"id\")
+    ");
+    let Value::DataFrame(ijdf) = ij else {
+        panic!("expected DataFrame");
+    };
+    assert_eq!(ijdf.names(), vec!["id", "val_x", "val_y", "label"]);
+    assert_eq!(ijdf.col_as_vec_value("id").unwrap().repr(), "[2, 3]");
+    assert_eq!(ijdf.col_as_vec_value("val_x").unwrap().repr(), "[20, 30]");
+    assert_eq!(ijdf.col_as_vec_value("val_y").unwrap().repr(), "[200, 300]");
+
+    let lj = eval_val("
+        let a = data_frame(id = [1, 2, 3], val = [10, 20, 30])
+        let b = data_frame(id = [2, 3, 4], val = [200, 300, 400], label = [\"two\", \"three\", \"four\"])
+        left_join(a, b, by = \"id\")
+    ");
+    let Value::DataFrame(ljdf) = lj else {
+        panic!("expected DataFrame");
+    };
+    assert_eq!(ljdf.col_as_vec_value("id").unwrap().repr(), "[1, 2, 3]");
+    assert_eq!(
+        ljdf.col_as_vec_value("val_y").unwrap().repr(),
+        "[na, 200, 300]"
+    );
+    assert_eq!(
+        ljdf.col_as_vec_value("label").unwrap().repr(),
+        "[na, \"two\", \"three\"]"
+    );
+}
+
+#[test]
+fn quantile_cov_and_cor_match_reference_values() {
+    // R Type 7 on [1, 2, 4, 8]:
+    // p = 0.0 -> 1.0, p = 0.25 -> 1.75, p = 0.5 -> 3.0, p = 0.75 -> 5.0, p = 1.0 -> 8.0
+    assert_close(
+        as_float(&eval_val("quantile([8, 1, 4, 2], 0.25)")),
+        1.75,
+        1e-12,
+        "q25",
+    );
+    let qs = eval_val("quantile([8, 1, 4, 2], [0.0, 0.25, 0.5, 0.75, 1.0])");
+    assert_eq!(qs.repr(), "[1.0, 1.75, 3.0, 5.0, 8.0]");
+
+    // R Type 7 on 1..=10 at p = 0.1, 0.3, 0.9:
+    // h = 9 * p -> 0.9 => 1.9, 2.7 => 3.7, 8.1 => 9.1
+    let qs2 = eval_val("quantile(seq(1, 10), [0.1, 0.3, 0.9])");
+    let Value::Vec(qv) = qs2 else {
+        panic!("expected Vec");
+    };
+    assert_close(as_float(&qv.items[0]), 1.9, 1e-12, "q10");
+    assert_close(as_float(&qv.items[1]), 3.7, 1e-12, "q30");
+    assert_close(as_float(&qv.items[2]), 9.1, 1e-12, "q90");
+
+    // NA handling for quantile.
+    assert_eq!(val("quantile([1.0, na, 3.0], 0.5)"), "na");
+    assert_close(
+        as_float(&eval_val("quantile([1.0, na, 3.0], 0.5, na_rm = true)")),
+        2.0,
+        1e-12,
+        "quantile na_rm",
+    );
+    rt_err("quantile([1.0, 2.0], 1.5)", "E0407");
+    rt_err("quantile([1.0, 2.0], -0.1)", "E0407");
+    rt_err("quantile([na], 0.5, na_rm = true)", "E0407");
+
+    // cov and cor against exact values:
+    // x = [1, 2, 3, 4, 5], y = [2, 4, 5, 4, 5]
+    // mean(x)=3, mean(y)=4, sxy=6, sxx=10, syy=6
+    // cov = 6/4 = 1.5, cor = 6/sqrt(60) = 0.7745966692414834
+    assert_close(
+        as_float(&eval_val("cov([1, 2, 3, 4, 5], [2, 4, 5, 4, 5])")),
+        1.5,
+        1e-12,
+        "cov",
+    );
+    assert_close(
+        as_float(&eval_val("cor([1, 2, 3, 4, 5], [2, 4, 5, 4, 5])")),
+        0.774_596_669_241_483_4,
+        1e-12,
+        "cor",
+    );
+    // Pairwise complete with na_rm = true drops rows with na in either vector.
+    assert_eq!(val("cov([1, na, 3], [1, 2, 3])"), "na");
+    assert_eq!(val("cor([1, 2, na], [1, 2, 3])"), "na");
+    assert_close(
+        as_float(&eval_val(
+            "cov([1, na, 2, 3, 4, 5], [2, 99, 4, 5, 4, 5], na_rm = true)",
+        )),
+        1.5,
+        1e-12,
+        "cov na_rm",
+    );
+    assert_close(
+        as_float(&eval_val(
+            "cor([1, na, 2, 3, 4, 5], [2, 99, 4, 5, 4, 5], na_rm = true)",
+        )),
+        0.774_596_669_241_483_4,
+        1e-12,
+        "cor na_rm",
+    );
+    rt_err("cov([1, 2], [1, 2, 3])", "E0404");
+    rt_err("cor([1, 1, 1], [1, 2, 3])", "E0407");
+    rt_err("cov([1], [2])", "E0407");
+}
+
+#[test]
+fn lm_matches_anscombe_quartet_i_and_multivariate_cases() {
+    // Anscombe's Quartet I published reference values:
+    // intercept = 3.0000909, slope = 0.5000909, R^2 = 0.6665425,
+    // SE(slope) = 0.1179055, sigma = 1.2366033, df_residual = 9, n = 11.
+    let fit = eval_val(
+        "
+        let anscombe = data_frame(
+            x = [10.0, 8.0, 13.0, 9.0, 11.0, 14.0, 6.0, 4.0, 12.0, 7.0, 5.0],
+            y = [8.04, 6.95, 7.58, 8.81, 8.33, 9.96, 7.24, 4.26, 10.84, 4.82, 5.68],
+        )
+        lm(y ~ x, data = anscombe)
+    ",
+    );
+    let Value::Record(rec) = fit else {
+        panic!("expected Record");
+    };
+    let Value::Record(coefs) = rec.get("coefficients").unwrap() else {
+        panic!("expected coefficients Record");
+    };
+    let Value::Record(ses) = rec.get("std_errors").unwrap() else {
+        panic!("expected std_errors Record");
+    };
+    let Value::Record(tvals) = rec.get("t_values").unwrap() else {
+        panic!("expected t_values Record");
+    };
+    assert_close(
+        as_float(coefs.get("(Intercept)").unwrap()),
+        3.000_090_9,
+        1e-6,
+        "intercept",
+    );
+    assert_close(
+        as_float(coefs.get("x").unwrap()),
+        0.500_090_9,
+        1e-6,
+        "slope",
+    );
+    assert_close(
+        as_float(ses.get("x").unwrap()),
+        0.117_905_5,
+        1e-6,
+        "se(slope)",
+    );
+    assert_close(
+        as_float(ses.get("(Intercept)").unwrap()),
+        1.124_746_8,
+        1e-6,
+        "se(intercept)",
+    );
+    assert_close(
+        as_float(tvals.get("x").unwrap()),
+        0.500_090_9 / 0.117_905_5,
+        1e-4,
+        "t(slope)",
+    );
+    assert_close(
+        as_float(rec.get("r_squared").unwrap()),
+        0.666_542_5,
+        1e-6,
+        "r_squared",
+    );
+    assert_close(
+        as_float(rec.get("adj_r_squared").unwrap()),
+        0.629_491_6,
+        1e-6,
+        "adj_r_squared",
+    );
+    assert_close(
+        as_float(rec.get("sigma").unwrap()),
+        1.236_603_3,
+        1e-6,
+        "sigma",
+    );
+    assert_eq!(rec.get("df_residual").unwrap().repr(), "9");
+    assert_eq!(rec.get("n").unwrap().repr(), "11");
+
+    // Verify chained member and string index access syntax works directly.
+    assert_close(
+        as_float(&eval_val(
+            "
+            let anscombe = data_frame(
+                x = [10.0, 8.0, 13.0, 9.0, 11.0, 14.0, 6.0, 4.0, 12.0, 7.0, 5.0],
+                y = [8.04, 6.95, 7.58, 8.81, 8.33, 9.96, 7.24, 4.26, 10.84, 4.82, 5.68],
+            )
+            let fit = lm(y ~ x, data = anscombe)
+            fit.coefficients[\"x\"]
+        ",
+        )),
+        0.500_090_9,
+        1e-6,
+        "fit.coefficients[\"x\"]",
+    );
+
+    // Multi-predictor OLS with an `na` row dropped: y = 2 + 3*x1 - 1.5*x2 (exact fit).
+    let mfit = eval_val(
+        "
+        let df = data_frame(
+            x1 = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
+            x2 = [2.0, 1.0, 4.0, 2.0, 5.0, na],
+            y  = [2.0, 6.5, 5.0, 11.0, 9.5, 100.0],
+        )
+        let fit = lm(y ~ x1 + x2, data = df)
+        fit
+    ",
+    );
+    let Value::Record(mrec) = mfit else {
+        panic!("expected Record");
+    };
+    let Value::Record(mcoefs) = mrec.get("coefficients").unwrap() else {
+        panic!("expected coefficients Record");
+    };
+    assert_eq!(mrec.get("n").unwrap().repr(), "5");
+    assert_eq!(mrec.get("df_residual").unwrap().repr(), "2");
+    assert_close(
+        as_float(mcoefs.get("(Intercept)").unwrap()),
+        2.0,
+        1e-10,
+        "multi intercept",
+    );
+    assert_close(as_float(mcoefs.get("x1").unwrap()), 3.0, 1e-10, "multi x1");
+    assert_close(as_float(mcoefs.get("x2").unwrap()), -1.5, 1e-10, "multi x2");
+    assert_close(
+        as_float(mrec.get("r_squared").unwrap()),
+        1.0,
+        1e-10,
+        "multi r2",
+    );
+
+    // Categorical predictor dummy coding (alphabetically first level "birch" is reference).
+    let cfit = eval_val(
+        "
+        let df = data_frame(
+            species = [\"pine\", \"birch\", \"oak\", \"birch\", \"oak\", \"pine\"],
+            x = [1.0, 1.0, 2.0, 3.0, 1.0, 2.0],
+            y = [10.0, 4.0, 8.0, 8.0, 6.0, 12.0],
+        )
+        lm(y ~ x + species, data = df)
+    ",
+    );
+    // True model: y = 2 + 2*x + 2*(oak) + 6*(pine)
+    let Value::Record(crec) = cfit else {
+        panic!("expected Record");
+    };
+    let Value::Record(ccoefs) = crec.get("coefficients").unwrap() else {
+        panic!("expected coefficients Record");
+    };
+    assert_close(
+        as_float(ccoefs.get("(Intercept)").unwrap()),
+        2.0,
+        1e-10,
+        "cat intercept",
+    );
+    assert_close(as_float(ccoefs.get("x").unwrap()), 2.0, 1e-10, "cat x");
+    assert_close(
+        as_float(ccoefs.get("species_oak").unwrap()),
+        2.0,
+        1e-10,
+        "cat oak",
+    );
+    assert_close(
+        as_float(ccoefs.get("species_pine").unwrap()),
+        6.0,
+        1e-10,
+        "cat pine",
+    );
+    assert_close(
+        as_float(crec.get("r_squared").unwrap()),
+        1.0,
+        1e-10,
+        "cat r2",
+    );
+
+    // Rank-deficient and insufficient-observation errors.
+    rt_err(
+        "let df = data_frame(x1 = [1.0, 2.0, 3.0, 4.0], x2 = [2.0, 4.0, 6.0, 8.0], y = [1.0, 2.0, 3.0, 4.0])\nlm(y ~ x1 + x2, data = df)",
+        "E0407",
+    );
+    rt_err(
+        "let df = data_frame(x = [1.0, 2.0], y = [3.0, 5.0])\nlm(y ~ x, data = df)",
+        "E0407",
+    );
+}
+
+#[test]
+fn seeded_rng_is_deterministic() {
+    assert_eq!(val("runif(5, seed = 42)"), val("runif(5, seed = 42)"));
+    assert_ne!(val("runif(5, seed = 42)"), val("runif(5, seed = 99)"));
+
+    assert_eq!(val("rnorm(5, seed = 42)"), val("rnorm(5, seed = 42)"));
+    assert_ne!(val("rnorm(5, seed = 42)"), val("rnorm(5, seed = 99)"));
+
+    assert_eq!(
+        val("sample(1..10, 5, seed = 7)"),
+        val("sample(1..10, 5, seed = 7)")
+    );
+    assert_ne!(
+        val("sample(1..10, 5, seed = 7)"),
+        val("sample(1..10, 5, seed = 8)")
+    );
+
+    // Check runif bounds and sample with replacement.
+    let u = eval_val("runif(200, min = -2.0, max = 5.0, seed = 123)");
+    let Value::Vec(uv) = u else {
+        panic!("expected Vec");
+    };
+    assert_eq!(uv.items.len(), 200);
+    for item in &uv.items {
+        let x = as_float(item);
+        assert!((-2.0..5.0).contains(&x), "out of bounds: {x}");
+    }
+
+    // Check rnorm mean/sd reasonably close for n = 2000.
+    assert_close(
+        as_float(&eval_val(
+            "mean(rnorm(2000, mean = 10.0, sd = 2.0, seed = 42))",
+        )),
+        10.0,
+        0.2,
+        "rnorm mean",
+    );
+    assert_close(
+        as_float(&eval_val(
+            "sd(rnorm(2000, mean = 10.0, sd = 2.0, seed = 42))",
+        )),
+        2.0,
+        0.2,
+        "rnorm sd",
+    );
+
+    // Sampling with replacement allows n > length(x); without replacement errors.
+    let s = eval_val("sample([\"a\", \"b\", \"c\"], 10, replace = true, seed = 1)");
+    let Value::Vec(sv) = s else {
+        panic!("expected Vec");
+    };
+    assert_eq!(sv.items.len(), 10);
+    rt_err("sample([1, 2, 3], 4, replace = false, seed = 1)", "E0407");
+}

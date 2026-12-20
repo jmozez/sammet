@@ -1,0 +1,54 @@
+#!/usr/bin/env sammet
+# Forestry analysis: CSV I/O, tidy pipe verbs, descriptive statistics and lm.
+
+let trees = read_csv("examples/data/trees.csv")
+print("rows:", nrow(trees), "cols:", ncol(trees))
+print("columns:", names(trees))
+
+# Filter out missing heights, compute derived columns, summarise by species
+let clean_trees = trees
+    |> filter(height != na)
+    |> mutate(ratio = height / diameter, basal_area = pi * (diameter / 2) ^ 2)
+
+print("observed rows:", nrow(clean_trees))
+
+let summary = trees
+    |> filter(height != na)
+    |> mutate(ratio = height / diameter)
+    |> group_by(species)
+    |> summarise(
+        n = count(),
+        mean_height = round(mean(height), 2),
+        mean_diameter = round(mean(diameter), 3),
+        mean_ratio = round(mean(ratio), 1)
+    )
+    |> arrange(mean_height, desc = true)
+
+print(summary)
+
+# Select a subset of columns and join site metadata from an in-memory table
+let sites = data_frame(
+    site = ["north", "south", "ridge"],
+    elevation_m = [180, 120, 410],
+    rainfall_mm = [1150, 980, 1420]
+)
+
+let enriched = clean_trees
+    |> select(tree_id, species, site, diameter, height)
+    |> left_join(sites, by = "site")
+
+print("enriched cols:", names(enriched))
+print(head(enriched, 4))
+
+# Quantiles, covariance and Pearson correlation
+let qs = quantile(clean_trees.height, [0.25, 0.5, 0.75])
+print("height quartiles:", round(qs, 2))
+print("cov(diameter, height):", round(cov(clean_trees.diameter, clean_trees.height), 3))
+print("cor(diameter, height):", round(cor(clean_trees.diameter, clean_trees.height), 4))
+
+# Multivariate linear regression with a numeric and categorical predictor
+let fit = lm(height ~ diameter + species, data = clean_trees)
+print(fit)
+print("coefficients:", fit.coefficients)
+print("std_errors:", fit.std_errors)
+print("r_squared:", round(fit.r_squared, 4))

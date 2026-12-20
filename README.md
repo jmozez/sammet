@@ -4,7 +4,7 @@ sammet is a programming language for statistics, mathematics and engineering com
 
 sammet is a language in its own right, with its own syntax and its own command-line tool. It is **not an R package**, and it does not need R or Python installed.
 
-> **Status:** Stage 1 is implemented. The lexer, parser, static checker, interpreter (VM), command-line tool and REPL work today, as described in the [language specification](docs/language-spec.md). Still planned: data frames, the Cranelift JIT, Alkahest symbolic maths, units checking, the MCP server, prebuilt binaries and supercomputing support. The syntax is not final.
+> **Status:** Stages 1 and 2 are implemented. The lexer, parser, static checker, interpreter (VM), command-line tool, REPL, data frames (pure-Rust columnar backend with CSV I/O), tidy pipe verbs, descriptive statistics (`quantile`, `cov`, `cor`), linear regression (`lm` with formulas) and deterministic seeded sampling (`runif`, `rnorm`, `sample`) work today, as described in the [language specification](docs/language-spec.md). Still planned: Polars and Parquet, the Cranelift JIT, Alkahest symbolic maths, dimensional unit checking, the MCP server, prebuilt binaries and supercomputing support. The syntax is not final.
 
 ## The name
 
@@ -46,7 +46,7 @@ Once built, the binary can be called directly, for example `target/debug/sammet 
 
 Exit status is `0` on success, `1` for a runtime error, `2` for a lex, parse or check error, and `64` for a command-line usage error.
 
-## Current working example
+## Current working examples
 
 This program runs today with `sammet run`:
 
@@ -64,6 +64,30 @@ let observed = [12.4, 15.1, 9.8, 18.2]
 observed |> zscore() |> round(2) |> print()           # -> [-0.41, 0.34, -1.13, 1.2]
 ```
 
+Data frames, tidy pipe verbs and linear regression also run today:
+
+```sammet
+let trees = read_csv("examples/data/trees.csv")
+
+let summary = trees
+    |> filter(height != na)
+    |> group_by(species)
+    |> summarise(n = count(), mean_height = round(mean(height), 2))
+    |> arrange(mean_height, desc = true)
+
+print(summary)
+# -> # DataFrame: 3 x 3
+# -> species  n  mean_height
+# -> -------  -  -----------
+# -> pine     5        17.28
+# -> spruce   6        15.77
+# -> beech    5        13.26
+
+let fit = lm(height ~ diameter + species, data = trees)
+print("r_squared:", round(fit.r_squared, 4))             # -> r_squared: 0.9777
+print("diameter slope:", round(fit.coefficients.diameter, 2)) # -> diameter slope: 37.64
+```
+
 More complete programs are in [examples/](examples/):
 
 - [hello.sam](examples/hello.sam): bindings, strings, arithmetic and `print`
@@ -71,21 +95,16 @@ More complete programs are in [examples/](examples/):
 - [fibonacci.sam](examples/fibonacci.sam): functions, recursion, `for` and `while` loops, `if`/`else` and building vectors with `push`
 - [physics.sam](examples/physics.sam): a falling object with air drag, integrated step by step with the Euler method and summarised
 - [random_walk.sam](examples/random_walk.sam): the worked example from the language specification
+- [trees_analysis.sam](examples/trees_analysis.sam): CSV I/O on [examples/data/trees.csv](examples/data/trees.csv), piped tidy verbs (`filter`, `mutate`, `group_by`, `summarise`, `arrange`, `select`, `left_join`), `quantile`, `cov`, `cor` and `lm`
+- [regression.sam](examples/regression.sam): deterministic seeded sampling (`runif`, `rnorm`, `sample`), multivariate `lm` and residual diagnostics
 
-See the [language specification](docs/language-spec.md) for the full Stage 1 language and the [design plan](docs/design-plan.md) for where sammet is heading.
+See the [language specification](docs/language-spec.md) for the implemented language and the [design plan](docs/design-plan.md) for where sammet is heading.
 
 ## A taste of the planned syntax (illustrative, not yet implemented)
 
 ```sammet
+# Polars and Parquet
 let trees = read_parquet("trees.parquet")
-
-let summary = trees
-    |> filter(height != na)
-    |> group_by(species)
-    |> summarise(mean_height = mean(height), n = count())
-
-let fit = lm(height ~ diameter + species, data = trees, seed = 42)
-print(fit.coefficients)
 
 # symbolic maths
 let f = expr("x^3 - 2*x + 1")
@@ -107,7 +126,7 @@ let g = 9.81 [m/s^2]
 
 ## Documentation
 
-- [Language specification](docs/language-spec.md): the Stage 1 grammar, types, error format and standard library.
+- [Language specification](docs/language-spec.md): the grammar, types, error format and standard library for Stages 1 and 2.
 - [Design plan](docs/design-plan.md): the full design, covering syntax, engine, AI access, installation, supercomputing, benchmarks and risks.
 - [Architecture diagram](docs/sammet-architecture.png)
 

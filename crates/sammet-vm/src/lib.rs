@@ -6,8 +6,12 @@
 //! a trace of the calls that led to it.
 
 pub mod builtins;
+pub mod dataframe;
 pub mod env;
+pub mod lm;
 pub mod ops;
+pub mod rng;
+pub mod stats;
 pub mod value;
 
 use std::io::Write;
@@ -19,6 +23,7 @@ use sammet_check::Ty;
 use sammet_syntax::ast::*;
 use sammet_syntax::{Diagnostic, Span, TraceEntry};
 
+pub use dataframe::{DataFrame, GroupedDataFrame, RecordValue};
 use env::{define, lookup, new_env, with_binding_mut};
 pub use env::{Binding, Env};
 use ops::{type_err, RtErr};
@@ -81,6 +86,8 @@ pub struct Interpreter {
     depth: usize,
     /// Maximum call depth before `E0408`.
     pub max_depth: usize,
+    /// Active group row counts while evaluating `summarise`/`summarize`.
+    group_counts: Vec<usize>,
 }
 
 impl Interpreter {
@@ -103,6 +110,7 @@ impl Interpreter {
             out,
             depth: 0,
             max_depth: DEFAULT_MAX_DEPTH,
+            group_counts: Vec::new(),
         }
     }
 
@@ -545,18 +553,51 @@ impl Interpreter {
                         let k = index_of(&i, v.items.len(), name).map_err(|err| err.at(e.span))?;
                         Ok(v.items[k].clone())
                     }
+                    Value::DataFrame(df) => {
+                        let key = index_key(&i, "data frame").map_err(|err| err.at(index.span))?;
+                        df.col_as_vec_value(&key)
+                            .ok_or_else(|| df.missing_col_err(&key).at(index.span).into())
+                    }
+                    Value::GroupedDataFrame(gdf) => {
+                        let key = index_key(&i, "data frame").map_err(|err| err.at(index.span))?;
+                        gdf.df
+                            .col_as_vec_value(&key)
+                            .ok_or_else(|| gdf.df.missing_col_err(&key).at(index.span).into())
+                    }
+                    Value::Record(rec) => {
+                        let key = index_key(&i, "record").map_err(|err| err.at(index.span))?;
+                        rec.get(&key)
+                            .cloned()
+                            .ok_or_else(|| missing_field_err(rec, &key).at(index.span).into())
+                    }
                     other => Err(not_indexable(other).at(target.span).into()),
                 }
             }
-            ExprKind::Member { name, .. } => Err(Diagnostic::check(
-                "E0390",
-                format!(
-                    "member access `.{}` is parsed but not yet supported in this version",
-                    name.name
-                ),
-                name.span,
-            )
-            .into()),
+            ExprKind::Member { target, name } => {
+                let t = self.eval(target, env)?;
+                match &t {
+                    Value::DataFrame(df) => df
+                        .col_as_vec_value(&name.name)
+                        .ok_or_else(|| df.missing_col_err(&name.name).at(name.span).into()),
+                    Value::GroupedDataFrame(gdf) => gdf
+                        .df
+                        .col_as_vec_value(&name.name)
+                        .ok_or_else(|| gdf.df.missing_col_err(&name.name).at(name.span).into()),
+                    Value::Record(rec) => rec
+                        .get(&name.name)
+                        .cloned()
+                        .ok_or_else(|| missing_field_err(rec, &name.name).at(name.span).into()),
+                    _ => Err(Diagnostic::check(
+                        "E0390",
+                        format!(
+                            "member access `.{}` is parsed but not yet supported in this version",
+                            name.name
+                        ),
+                        name.span,
+                    )
+                    .into()),
+                }
+            }
             ExprKind::MethodCall {
                 target,
                 method,
@@ -652,6 +693,40 @@ impl Interpreter {
     }
 
     fn eval_call(&mut self, callee: &Expr, args: &[Arg], span: Span, env: &Env) -> R<Value> {
+        // Intercept `count()` inside `summarise`/`summarize` and tidy verbs
+        // that need unevaluated column expressions or formulas.
+        if let ExprKind::Ident(name) = &callee.kind {
+            if lookup(env, name).is_none() {
+                if name == "count" {
+                    if let Some(&cnt) = self.group_counts.last() {
+                        if !args.is_empty() {
+                            return Err(type_err(format!(
+                                "`count` takes 0 arguments but {} were given",
+                                args.len()
+                            ))
+                            .label("wrong arguments")
+                            .at(span)
+                            .into());
+                        }
+                        return Ok(Value::Int(cnt as i64));
+                    }
+                }
+                match name.as_str() {
+                    "data_frame" => return self.eval_data_frame(args, span, env),
+                    "filter" => return self.eval_filter(args, span, env),
+                    "mutate" => return self.eval_mutate(args, span, env),
+                    "select" => return self.eval_select(args, span, env),
+                    "arrange" => return self.eval_arrange(args, span, env),
+                    "group_by" => return self.eval_group_by(args, span, env),
+                    "summarise" | "summarize" => {
+                        return self.eval_summarise(name, args, span, env);
+                    }
+                    "lm" => return self.eval_lm(args, span, env),
+                    _ => {}
+                }
+            }
+        }
+
         let f = self.eval(callee, env)?;
         let mut positional = Vec::new();
         let mut pos_spans = Vec::new();
@@ -730,6 +805,424 @@ impl Interpreter {
             .at(callee.span)
             .into()),
         }
+    }
+
+    fn eval_data_frame(&mut self, args: &[Arg], span: Span, env: &Env) -> R<Value> {
+        let mut columns: Vec<(String, Vec<Value>)> = Vec::with_capacity(args.len());
+        for a in args {
+            let Some(name) = &a.name else {
+                return Err(
+                    type_err("arguments to `data_frame` must be named (`col = [...]`)")
+                        .at(a.value.span)
+                        .into(),
+                );
+            };
+            let v = self.eval(&a.value, env)?;
+            let items = match v {
+                Value::Vec(vv) => vv.items.clone(),
+                other => {
+                    return Err(type_err(format!(
+                        "column `{}` in `data_frame` must be a vector, found `{}`",
+                        name.name,
+                        other.ty()
+                    ))
+                    .label("expected a vector")
+                    .at(a.value.span)
+                    .into());
+                }
+            };
+            columns.push((name.name.clone(), items));
+        }
+        let df = DataFrame::new(columns).map_err(|e| e.at(span))?;
+        Ok(Value::DataFrame(Rc::new(df)))
+    }
+
+    fn eval_df_arg(&mut self, e: &Expr, fn_name: &str, env: &Env) -> R<Rc<DataFrame>> {
+        match self.eval(e, env)? {
+            Value::DataFrame(df) => Ok(df),
+            Value::GroupedDataFrame(gdf) => Ok(Rc::new(gdf.df.clone())),
+            Value::Na => Err(
+                RtErr::new("E0406", format!("`{fn_name}` received `na` for `df`"))
+                    .label("value is `na`")
+                    .at(e.span)
+                    .into(),
+            ),
+            other => Err(type_err(format!(
+                "`{fn_name}` needs a `DataFrame`, found `{}`",
+                other.ty()
+            ))
+            .label("expected `DataFrame`")
+            .at(e.span)
+            .into()),
+        }
+    }
+
+    fn eval_col_name(&mut self, e: &Expr, fn_name: &str, env: &Env) -> R<String> {
+        match &e.kind {
+            ExprKind::Ident(n) => Ok(n.clone()),
+            _ => match self.eval(e, env)? {
+                Value::Str(s) => Ok(s.to_string()),
+                Value::Na => Err(RtErr::new(
+                    "E0406",
+                    format!("column name in `{fn_name}` cannot be `na`"),
+                )
+                .label("value is `na`")
+                .at(e.span)
+                .into()),
+                other => Err(type_err(format!(
+                    "column name in `{fn_name}` must be an identifier or `String`, found `{}`",
+                    other.ty()
+                ))
+                .label("expected column name")
+                .at(e.span)
+                .into()),
+            },
+        }
+    }
+
+    fn eval_filter(&mut self, args: &[Arg], span: Span, env: &Env) -> R<Value> {
+        if args.len() != 2 {
+            return Err(type_err(format!(
+                "`filter` takes 2 arguments but {} were given",
+                args.len()
+            ))
+            .at(span)
+            .into());
+        }
+        let df = self.eval_df_arg(&args[0].value, "filter", env)?;
+        let cond = &args[1].value;
+        let mut keep = Vec::new();
+        for row in 0..df.nrows {
+            let row_env = new_env(Some(env.clone()));
+            for (col_name, vals) in &df.columns {
+                let v = vals[row].clone();
+                let ty = v.ty();
+                define(
+                    &row_env,
+                    col_name,
+                    Binding {
+                        value: v,
+                        mutable: false,
+                        ty,
+                    },
+                );
+            }
+            let res = self.eval(cond, &row_env)?;
+            match res {
+                Value::Bool(true) => keep.push(row),
+                Value::Bool(false) | Value::Na => {}
+                other => {
+                    return Err(type_err(format!(
+                        "the condition of `filter` must be `Bool`, found `{}`",
+                        other.ty()
+                    ))
+                    .label("expected `Bool`")
+                    .at(cond.span)
+                    .into());
+                }
+            }
+        }
+        Ok(Value::DataFrame(Rc::new(df.take_rows(&keep))))
+    }
+
+    fn eval_mutate(&mut self, args: &[Arg], span: Span, env: &Env) -> R<Value> {
+        if args.is_empty() {
+            return Err(type_err("missing argument `df` in call to `mutate`")
+                .at(span)
+                .into());
+        }
+        let df = self.eval_df_arg(&args[0].value, "mutate", env)?;
+        let mut columns = df.columns.clone();
+        let nrows = df.nrows;
+
+        for a in &args[1..] {
+            let Some(new_name) = &a.name else {
+                return Err(
+                    type_err("column arguments to `mutate` must be named (`col = expr`)")
+                        .at(a.value.span)
+                        .into(),
+                );
+            };
+            let col_env = new_env(Some(env.clone()));
+            for (col_name, vals) in &columns {
+                let elem = dataframe::infer_col_type(vals);
+                let ty = Ty::vec_of(elem.clone());
+                define(
+                    &col_env,
+                    col_name,
+                    Binding {
+                        value: Value::vector(elem, vals.clone()),
+                        mutable: false,
+                        ty,
+                    },
+                );
+            }
+            let val = self.eval(&a.value, &col_env)?;
+            let new_vals = match val {
+                Value::Vec(vv) => {
+                    if vv.items.len() != nrows {
+                        return Err(RtErr::new(
+                            "E0404",
+                            format!(
+                                "column `{}` in `mutate` has length {}, expected {nrows}",
+                                new_name.name,
+                                vv.items.len()
+                            ),
+                        )
+                        .label("length does not match row count")
+                        .at(a.value.span)
+                        .into());
+                    }
+                    vv.items.clone()
+                }
+                scalar => vec![scalar; nrows],
+            };
+            if let Some(idx) = columns.iter().position(|(n, _)| n == &new_name.name) {
+                columns[idx].1 = new_vals;
+            } else {
+                columns.push((new_name.name.clone(), new_vals));
+            }
+        }
+
+        let out = DataFrame::new(columns).map_err(|e| e.at(span))?;
+        Ok(Value::DataFrame(Rc::new(out)))
+    }
+
+    fn eval_select(&mut self, args: &[Arg], span: Span, env: &Env) -> R<Value> {
+        if args.is_empty() {
+            return Err(type_err("missing argument `df` in call to `select`")
+                .at(span)
+                .into());
+        }
+        let df = self.eval_df_arg(&args[0].value, "select", env)?;
+        let mut names = Vec::with_capacity(args.len() - 1);
+        for a in &args[1..] {
+            if let Some(n) = &a.name {
+                return Err(type_err(format!(
+                    "`select` takes column names without `=`, found `{}`",
+                    n.name
+                ))
+                .at(n.span)
+                .into());
+            }
+            names.push(self.eval_col_name(&a.value, "select", env)?);
+        }
+        let out = df.select(&names).map_err(|e| e.at(span))?;
+        Ok(Value::DataFrame(Rc::new(out)))
+    }
+
+    fn eval_arrange(&mut self, args: &[Arg], span: Span, env: &Env) -> R<Value> {
+        if args.len() < 2 {
+            return Err(type_err("`arrange` needs a data frame and a column name")
+                .at(span)
+                .into());
+        }
+        let df = self.eval_df_arg(&args[0].value, "arrange", env)?;
+        let col = self.eval_col_name(&args[1].value, "arrange", env)?;
+        let mut desc = false;
+        for a in &args[2..] {
+            if let Some(n) = &a.name {
+                if n.name != "desc" {
+                    return Err(
+                        type_err(format!("`arrange` has no parameter named `{}`", n.name))
+                            .at(n.span)
+                            .into(),
+                    );
+                }
+            }
+            match self.eval(&a.value, env)? {
+                Value::Bool(b) => desc = b,
+                Value::Na => {
+                    return Err(RtErr::new("E0406", "`desc` of `arrange` is `na`")
+                        .label("value is `na`")
+                        .at(a.value.span)
+                        .into());
+                }
+                other => {
+                    return Err(type_err(format!(
+                        "`desc` of `arrange` must be `Bool`, found `{}`",
+                        other.ty()
+                    ))
+                    .at(a.value.span)
+                    .into());
+                }
+            }
+        }
+        let out = df.arrange(&col, desc).map_err(|e| e.at(span))?;
+        Ok(Value::DataFrame(Rc::new(out)))
+    }
+
+    fn eval_group_by(&mut self, args: &[Arg], span: Span, env: &Env) -> R<Value> {
+        if args.is_empty() {
+            return Err(type_err("missing argument `df` in call to `group_by`")
+                .at(span)
+                .into());
+        }
+        let df = self.eval_df_arg(&args[0].value, "group_by", env)?;
+        let mut cols = Vec::with_capacity(args.len() - 1);
+        for a in &args[1..] {
+            if let Some(n) = &a.name {
+                return Err(type_err(format!(
+                    "`group_by` takes column names without `=`, found `{}`",
+                    n.name
+                ))
+                .at(n.span)
+                .into());
+            }
+            cols.push(self.eval_col_name(&a.value, "group_by", env)?);
+        }
+        let gdf = df.group_by(cols).map_err(|e| e.at(span))?;
+        Ok(Value::GroupedDataFrame(Rc::new(gdf)))
+    }
+
+    fn eval_summarise(&mut self, fn_name: &str, args: &[Arg], span: Span, env: &Env) -> R<Value> {
+        if args.is_empty() {
+            return Err(
+                type_err(format!("missing argument `df` in call to `{fn_name}`"))
+                    .at(span)
+                    .into(),
+            );
+        }
+        let input = self.eval(&args[0].value, env)?;
+        let (df, group_cols): (Rc<DataFrame>, Vec<String>) = match input {
+            Value::DataFrame(df) => (df, Vec::new()),
+            Value::GroupedDataFrame(gdf) => (Rc::new(gdf.df.clone()), gdf.groups.clone()),
+            Value::Na => {
+                return Err(
+                    RtErr::new("E0406", format!("`{fn_name}` received `na` for `df`"))
+                        .label("value is `na`")
+                        .at(args[0].value.span)
+                        .into(),
+                );
+            }
+            other => {
+                return Err(type_err(format!(
+                    "`{fn_name}` needs a `DataFrame` or `GroupedDataFrame`, found `{}`",
+                    other.ty()
+                ))
+                .at(args[0].value.span)
+                .into());
+            }
+        };
+
+        let mut summary_specs: Vec<(&Ident, &Expr)> = Vec::with_capacity(args.len() - 1);
+        for a in &args[1..] {
+            let Some(name) = &a.name else {
+                return Err(type_err(format!(
+                    "column arguments to `{fn_name}` must be named (`col = expr`)"
+                ))
+                .at(a.value.span)
+                .into());
+            };
+            summary_specs.push((name, &a.value));
+        }
+
+        let groups = if group_cols.is_empty() {
+            vec![(Vec::new(), (0..df.nrows).collect())]
+        } else {
+            df.group_indices(&group_cols).map_err(|e| e.at(span))?
+        };
+
+        let mut out_cols: Vec<(String, Vec<Value>)> = Vec::new();
+        for g in &group_cols {
+            out_cols.push((g.clone(), Vec::with_capacity(groups.len())));
+        }
+        let group_ncols = group_cols.len();
+        for (name, _) in &summary_specs {
+            out_cols.push((name.name.clone(), Vec::with_capacity(groups.len())));
+        }
+
+        for (key_vals, row_indices) in groups {
+            for (gi, kv) in key_vals.into_iter().enumerate() {
+                out_cols[gi].1.push(kv);
+            }
+            let grp_env = new_env(Some(env.clone()));
+            for (col_name, vals) in &df.columns {
+                let subset: Vec<Value> = row_indices.iter().map(|&r| vals[r].clone()).collect();
+                let elem = dataframe::infer_col_type(&subset);
+                let ty = Ty::vec_of(elem.clone());
+                define(
+                    &grp_env,
+                    col_name,
+                    Binding {
+                        value: Value::vector(elem, subset),
+                        mutable: false,
+                        ty,
+                    },
+                );
+            }
+            self.group_counts.push(row_indices.len());
+            let mut eval_res: R<Vec<Value>> = Ok(Vec::with_capacity(summary_specs.len()));
+            for (_, expr) in &summary_specs {
+                match self.eval(expr, &grp_env) {
+                    Ok(v) => {
+                        if matches!(v, Value::Vec(_)) {
+                            eval_res = Err(type_err(format!(
+                                "each summary expression in `{fn_name}` must return a scalar value, found `{}`",
+                                v.ty()
+                            ))
+                            .label("expected scalar summary")
+                            .at(expr.span)
+                            .into());
+                            break;
+                        }
+                        if let Ok(ref mut vec) = eval_res {
+                            vec.push(v);
+                        }
+                    }
+                    Err(e) => {
+                        eval_res = Err(e);
+                        break;
+                    }
+                }
+            }
+            self.group_counts.pop();
+            let results = eval_res?;
+            for (si, val) in results.into_iter().enumerate() {
+                out_cols[group_ncols + si].1.push(val);
+            }
+        }
+
+        let out = DataFrame::new(out_cols).map_err(|e| e.at(span))?;
+        Ok(Value::DataFrame(Rc::new(out)))
+    }
+
+    fn eval_lm(&mut self, args: &[Arg], span: Span, env: &Env) -> R<Value> {
+        let n_pos = args.iter().filter(|a| a.name.is_none()).count();
+        let named: Vec<&str> = args
+            .iter()
+            .filter_map(|a| a.name.as_ref().map(|n| n.name.as_str()))
+            .collect();
+        let pos_args: Vec<&Arg> = args.iter().filter(|a| a.name.is_none()).collect();
+        let named_args: Vec<&Arg> = args.iter().filter(|a| a.name.is_some()).collect();
+        let binding = bind_args(&["formula", "data"], 2, false, &[], n_pos, &named)
+            .map_err(|err| arg_error("lm", &err, span))?;
+        let formula_arg = binding.slots[0]
+            .map(|src| match src {
+                sammet_check::builtins::ArgSource::Positional(k) => pos_args[k],
+                sammet_check::builtins::ArgSource::Named(k) => named_args[k],
+            })
+            .expect("required formula arg");
+        let data_arg = binding.slots[1]
+            .map(|src| match src {
+                sammet_check::builtins::ArgSource::Positional(k) => pos_args[k],
+                sammet_check::builtins::ArgSource::Named(k) => named_args[k],
+            })
+            .expect("required data arg");
+
+        let (lhs, rhs) = match &formula_arg.value.kind {
+            ExprKind::Formula { lhs, rhs } => (lhs.as_deref(), rhs.as_ref()),
+            _ => {
+                return Err(type_err(
+                    "`lm` expects a formula such as `y ~ x1 + x2` as its first argument",
+                )
+                .label("expected formula")
+                .at(formula_arg.value.span)
+                .into());
+            }
+        };
+        let df = self.eval_df_arg(&data_arg.value, "lm", env)?;
+        Ok(lm::fit_lm(lhs, rhs, &df).map_err(|e| e.at(span))?)
     }
 
     fn call_function(
@@ -875,10 +1368,33 @@ fn uninitialised(name: &str, span: Span) -> Diagnostic {
 fn not_indexable(v: &Value) -> RtErr {
     match v {
         Value::Na => RtErr::new("E0406", "cannot index `na`").label("value is `na`"),
-        other => {
-            type_err(format!("cannot index a value of type `{}`", other.ty())).label("not a vector")
-        }
+        other => type_err(format!("cannot index a value of type `{}`", other.ty()))
+            .label("not a vector, data frame or record"),
     }
+}
+
+fn index_key(i: &Value, what: &str) -> Result<String, RtErr> {
+    match i {
+        Value::Str(s) => Ok(s.to_string()),
+        Value::Na => Err(
+            RtErr::new("E0406", format!("cannot index a {what} with `na`")).label("index is `na`"),
+        ),
+        other => Err(type_err(format!(
+            "a {what} index must be `String`, found `{}`",
+            other.ty()
+        ))
+        .label("expected `String`")),
+    }
+}
+
+fn missing_field_err(rec: &RecordValue, name: &str) -> RtErr {
+    let available = rec.field_names().join(", ");
+    let mut err =
+        RtErr::new("E0407", format!("field `{name}` not found in record")).label("unknown field");
+    if !available.is_empty() {
+        err = err.help(format!("available fields are: {available}"));
+    }
+    err
 }
 
 /// Checks an index against a vector length (section 4.9).
