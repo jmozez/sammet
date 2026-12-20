@@ -1,0 +1,16 @@
+[package]
+name = "sammet-cli"
+description = "The sammet command-line tool: run, check and explore sammet programs"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "sammet"
+path = "src/main.rs"
+
+[dependencies]
+sammet-syntax.workspace = true
+sammet-check.workspace = true
+sammet-vm.workspace = true

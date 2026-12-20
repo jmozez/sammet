@@ -1,0 +1,2 @@
+# Keep sammet sources and examples byte-identical on every platform
+*.smt text eol=lf

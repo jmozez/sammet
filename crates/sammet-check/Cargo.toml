@@ -1,0 +1,10 @@
+[package]
+name = "sammet-check"
+description = "Static checker for the sammet language"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+sammet-syntax.workspace = true
